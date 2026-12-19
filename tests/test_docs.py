@@ -148,7 +148,7 @@ def test_evidence_v1_section():
 
 def test_readme_install_interface():
     text = (ROOT / 'README.md').read_text(encoding='utf-8')
-    assert 'https://github.com/K0nTry/factory-repo.git' in text
+    assert 'https://github.com/K0nTry/muse-factory.git' in text
     assert 'requirements-dev.txt' in text
     assert 'python -m pip install -r requirements-dev.txt' in text
     quick = text.split('## Quick start', 1)[1].split('## Repository map', 1)[0]

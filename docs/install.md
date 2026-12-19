@@ -34,10 +34,10 @@ py -3.12 --version
 
 ## 1. Κατέβασε τον φάκελο
 
-Κάνε clone σε φάκελο εκτός OneDrive. Προτεινόμενος φάκελος είναι το `C:\src\factory-repo` — φτιάξε πρώτα, αν χρειάζεται, τον γονικό φάκελο `C:\src`:
+Κάνε clone σε φάκελο εκτός OneDrive. Προτεινόμενος φάκελος είναι το `C:\src\muse-factory` — φτιάξε πρώτα, αν χρειάζεται, τον γονικό φάκελο `C:\src`:
 
 ```powershell
-git clone https://github.com/K0nTry/factory-repo.git C:\src\factory-repo
+git clone https://github.com/K0nTry/muse-factory.git C:\src\muse-factory
 ```
 
 Μόνο με `git clone` — μην κατεβάσεις zip, γιατί το setup αρνείται αντίγραφο που δεν είναι git clone.
@@ -49,7 +49,7 @@ git clone https://github.com/K0nTry/factory-repo.git C:\src\factory-repo
 Τα skills (`fable-loop`, `fable-method`, `unlazy`, `ponytail`) είναι προαιρετικά και δεν χρειάζονται για την πρώτη εγκατάσταση. Γι' αυτό η πρώτη εκτέλεση είναι η `--core`, που παραλείπει τον έλεγχο skills:
 
 ```powershell
-Set-Location C:\src\factory-repo
+Set-Location C:\src\muse-factory
 python scripts\setup.py --core
 ```
 
@@ -102,7 +102,7 @@ python -m pytest -q
 Όλα τα scripts τρέχουν από τον φάκελο Muse Factory. Στο PowerShell όρισε πρώτα τις μεταβλητές — το `$Job` είναι μόνο το όνομα της δουλειάς και η εντολή `init-job` το βάζει μόνη της κάτω από το `runs`:
 
 ```powershell
-$MuseFactory = 'C:\src\factory-repo'
+$MuseFactory = 'C:\src\muse-factory'
 $Target = 'C:\src\my-project'
 $Job = 'first-job'
 Set-Location $MuseFactory
@@ -147,7 +147,7 @@ mklink /J "%USERPROFILE%\.codex\skills\fable-loop" "%USERPROFILE%\.claude\skills
 ## 9. Τελική επαλήθευση
 
 ```powershell
-Set-Location C:\src\factory-repo
+Set-Location C:\src\muse-factory
 python scripts\setup.py --core
 ```
 

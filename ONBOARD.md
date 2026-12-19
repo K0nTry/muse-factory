@@ -8,7 +8,7 @@ It is Windows-first. You need Windows, Git, Python, T3 Code, and an agent app.
 1. **Get the folder.** Clone with Git into a folder of your own:
 
    ```text
-   git clone https://github.com/K0nTry/factory-repo.git C:\src\factory-repo
+   git clone https://github.com/K0nTry/muse-factory.git C:\src\muse-factory
    ```
 
    Setup refuses a ZIP copy.

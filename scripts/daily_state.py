@@ -2,6 +2,7 @@
 """Daily settle note: parse job STATE.md, resolve previous thread, write daily/<date>.md."""
 import argparse
 import datetime
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -21,7 +22,13 @@ def parse_state(text):
 
 
 def _norm_dir(path):
-    return str(path).replace("\\", "/").rstrip("/")
+    # Resolve both sides: a stored session directory may be a symlinked, 8.3, or
+    # './'-style path that only matches after canonicalisation (Windows-local bug).
+    try:
+        path = Path(path).resolve()
+    except OSError:
+        pass
+    return os.path.normcase(str(path).replace("\\", "/").rstrip("/"))
 
 
 def previous_thread_from_db(jobdir, db_path):

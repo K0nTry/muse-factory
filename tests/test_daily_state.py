@@ -81,6 +81,22 @@ def test_db_previous_thread_latest_matching_normalised(tmp_path, capsys):
     assert 'HANDOFF previous-thread=ses_new phase=build WP-02 next=run tests file=' in capsys.readouterr().out
 
 
+def test_db_previous_thread_matches_non_canonical_stored_path(tmp_path, capsys):
+    # Stored directory has a redundant ./ segment; a plain string compare misses it
+    # while a resolved compare (both sides) matches. This is the Windows-local failure.
+    job = _job(tmp_path)
+    db = tmp_path / 'opencode.db'
+    conn = sqlite3.connect(db)
+    conn.execute('CREATE TABLE session_v2(id TEXT, directory TEXT, time_updated INTEGER)')
+    conn.execute('INSERT INTO session_v2 VALUES (?, ?, ?)', ('ses_dot', str(job) + '/./', 1))
+    conn.commit()
+    conn.close()
+    rc = _run(job, db)
+    assert rc == 0
+    text = (job / 'daily' / '2026-12-15.md').read_text(encoding='utf-8')
+    assert 'Previous thread: ses_dot\n' in text
+
+
 def test_db_no_match_and_unreadable_db_unknown(tmp_path, capsys):
     job = _job(tmp_path)
     db = tmp_path / 'opencode.db'

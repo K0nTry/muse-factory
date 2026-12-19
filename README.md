@@ -65,7 +65,7 @@ You need a Windows computer, Git and Python, T3 Code (the app where the agents w
 1. Read [TRUST.md](TRUST.md). It explains what Muse Factory reads, what it writes and what it never does.
 2. Send this message to your AI agent:
 
-   > Install Muse Factory from https://github.com/K0nTry/factory-repo. Follow docs/install.md step by step. After each step, tell me in plain words what happened.
+   > Install Muse Factory from https://github.com/K0nTry/muse-factory. Follow docs/install.md step by step. After each step, tell me in plain words what happened.
 
 3. Tell the supervisor your goal in your own words. Muse confirms it from those words; no other agent confirms it for you.
 
@@ -129,7 +129,7 @@ A fence is a mechanical check that stops a known kind of mistake. These run arou
 
 ## How "done" is proven
 
-[![CI](https://github.com/K0nTry/factory-repo/actions/workflows/ci.yml/badge.svg)](https://github.com/K0nTry/factory-repo/actions/workflows/ci.yml)
+[![CI](https://github.com/K0nTry/muse-factory/actions/workflows/ci.yml/badge.svg)](https://github.com/K0nTry/muse-factory/actions/workflows/ci.yml)
 
 Each package passes four checks, in this order:
 
@@ -184,10 +184,10 @@ The intent card is required before dispatch; the speed and cost limits are writt
 1. Clone with Git. Setup refuses a ZIP copy.
 
    ```text
-   git clone https://github.com/K0nTry/factory-repo.git C:\src\factory-repo
+   git clone https://github.com/K0nTry/muse-factory.git C:\src\muse-factory
    ```
 
-2. In `C:\src\factory-repo`, install the test tools, then check the folder. `--core` skips the optional skill checks.
+2. In `C:\src\muse-factory`, install the test tools, then check the folder. `--core` skips the optional skill checks.
 
    ```text
    python -m pip install -r requirements-dev.txt
