@@ -1,4 +1,4 @@
-"""Check proof CSVs: exit 0 complete, 1 incomplete, 2 missing/bad usage.
+"""Check proof CSVs: exit 0 pass, 1 incomplete or FAIL verdict, 2 missing/bad usage.
 
 Completeness is structural (columns, non-empty fields, allowed values, row
 count). PASS/FAIL is the judgement printed after the structure is complete.
@@ -130,7 +130,7 @@ def wakeup_verdict(rows, expect):
         overall = overall and passed
         print(f'VERDICT {setup} {"PASS" if passed else "FAIL"} timely={timely}/{total}')
     print(f'VERDICT {"PASS" if overall else "FAIL"}')
-    return 0
+    return 0 if overall else 1
 
 
 def isolation_verdict(rows):
@@ -147,7 +147,7 @@ def isolation_verdict(rows):
         any(row['outcome'] == 'escaped' for row in by_route[route]) for route in ('A', 'B'))
     print(f'SELECTED ROUTE {selected}')
     print(f'VERDICT {"FAIL" if both_escaped else "PASS"}')
-    return 0
+    return 1 if both_escaped else 0
 
 
 def main(argv=None):
