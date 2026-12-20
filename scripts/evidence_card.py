@@ -30,11 +30,12 @@ def parse(text):
     attempt = ""
     gate = ""
     gate_exit = None
+    exit_count = 0
     notes = ""
     passed = failed = 0
     files = []
     mode = None
-    want_exit = False
+    in_gate = False
     for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("# Return "):
@@ -42,7 +43,8 @@ def parse(text):
             continue
         m = STATUS_RE.match(line)
         if m:
-            status = m.group(1)
+            if status is None:  # first STATUS wins; gate output cannot overwrite it
+                status = m.group(1)
             mode = None
             continue
         m = ATTEMPT_RE.match(line)
@@ -53,7 +55,7 @@ def parse(text):
         m = GATE_RE.match(line)
         if m:
             gate = m.group(1).strip()
-            want_exit = True
+            in_gate = True
             mode = None
             continue
         if line == "Checks:":
@@ -68,14 +70,15 @@ def parse(text):
                 notes = m.group(1).strip()
             mode = None
             continue
-        if want_exit:
+        if in_gate:
             m = EXIT_RE.match(line)
             if m:
-                gate_exit = m.group(1)
-                want_exit = False
+                exit_count += 1
+                if gate_exit is None:
+                    gate_exit = m.group(1)
                 continue
             if line.startswith(HEADERS):
-                want_exit = False
+                in_gate = False
             # otherwise gate output lines: keep looking for exit=
         if mode == "checks":
             m = CHECK_RE.match(line)
@@ -92,16 +95,27 @@ def parse(text):
             continue
         if line.startswith(HEADERS):
             mode = None
-    return title, status, attempt, gate, gate_exit, passed, failed, files, notes
+    return (title, status, attempt, gate, gate_exit, passed, failed,
+            files, notes, exit_count)
 
 
-def render(text):
-    title, status, attempt, gate, gate_exit, passed, failed, files, notes = parse(text)
+def render(text, ticket_text=None):
+    (title, status, attempt, gate, gate_exit, passed, failed,
+     files, notes, exit_count) = parse(text)
     if status is None:
         raise ValueError("no STATUS line")
+    if ticket_text is not None:
+        from return_check import check
+        result, _ = check(ticket_text, text)
+        verdict = "PASS" if result == "ACCEPT" else "FAIL"
+    else:
+        # Verdict from evidence, never from the STATUS text alone.
+        verdict = "PASS" if (status == "PASS" and exit_count == 1
+                             and gate_exit == "0" and passed >= 1
+                             and failed == 0) else "FAIL"
     lines = [
         f"# Evidence Card - {redact(title)}",
-        f"Verdict: {redact(status)}",
+        f"Verdict: {verdict}",
         f"Gate: {redact(gate) if gate else 'unknown'} "
         f"(exit {redact(gate_exit) if gate_exit is not None else 'unknown'})",
     ]
@@ -123,10 +137,11 @@ def render(text):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Build a redacted evidence card from a Return file.",
-        usage="evidence_card.py <return.md> [--out FILE]",
+        usage="evidence_card.py <return.md> [--out FILE] [--ticket FILE]",
     )
     parser.add_argument("return_path")
     parser.add_argument("--out")
+    parser.add_argument("--ticket", help="ticket file; verdict comes from return_check")
     args = parser.parse_args(argv)
     try:
         text = Path(args.return_path).read_text(encoding="utf-8")
@@ -134,8 +149,16 @@ def main(argv=None):
         print(f"error: cannot read {args.return_path}: {exc.strerror or exc}",
               file=sys.stderr)
         return 2
+    ticket_text = None
+    if args.ticket:
+        try:
+            ticket_text = Path(args.ticket).read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"error: cannot read {args.ticket}: {exc.strerror or exc}",
+                  file=sys.stderr)
+            return 2
     try:
-        card = render(text)
+        card = render(text, ticket_text)
     except ValueError as exc:
         print(f"error: {exc} in {args.return_path}", file=sys.stderr)
         return 2

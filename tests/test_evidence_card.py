@@ -10,7 +10,7 @@ from evidence_card import main
 
 def make_return(status="PASS", checks=("- C-01: PASS cmd exit=0",
                                        "- C-02: PASS cmd exit=0",
-                                       "- C-03: FAIL cmd exit=1"),
+                                       "- C-03: PASS cmd exit=0"),
                 files=("scripts/evidence_card.py", "tests/test_evidence_card.py"),
                 notes="looks good", gate_exit="0", attempt="1 of 2"):
     lines = [
@@ -43,7 +43,7 @@ def test_pass_card(tmp_path):
     assert "# Evidence Card - WP-01" in card
     assert "Verdict: PASS" in card
     assert "Gate: python -m pytest -q tests/test_x.py (exit 0)" in card
-    assert "Checks: 2 passed, 1 failed" in card
+    assert "Checks: 3 passed, 0 failed" in card
     assert "Files changed: 2" in card
     assert "- scripts/evidence_card.py" in card
     assert "- tests/test_evidence_card.py" in card
@@ -97,3 +97,36 @@ def test_out_and_unknowns(tmp_path):
     assert "(exit unknown)" in card
     assert "Attempts: unknown" in card
     assert "Notes: none" in card
+
+
+def test_ticket_verdict_comes_from_return_check(tmp_path):
+    """--ticket makes return_check decide the verdict, not the card structure."""
+    ticket = tmp_path / "ticket.md"
+    ticket.write_text(
+        "# WP-00: example\nMilestone: M1\nMay touch:\n"
+        "- scripts/return_check.py\nChecks:\n- C-01: the gate exits 0\n"
+        "Gate: python -m pytest -q tests/test_core.py\n", encoding="utf-8")
+
+    def make_good(skills):
+        return "\n".join([
+            "# Return WP-00", "STATUS: PASS", "Attempt: 1 of 2",
+            "Identity: branch=work/factory-v1 base=" + "1" * 40 + " head=" + "2" * 40,
+            f"Skills: unlazy=loaded ponytail=lite {skills}",
+            "Commits:", "- " + "2" * 40 + " WP-00 task 1: example",
+            "Gate: python -m pytest -q tests/test_core.py", "exit=0", "4 passed in 0.20s",
+            "Checks:", "- C-01: PASS python -m pytest -q tests/test_core.py exit=0",
+            "Files:", "- scripts/return_check.py", "UNCHECKED: none", "Notes: example fixture.",
+        ]) + "\n"
+
+    # Structurally PASS, but return_check REJECTs gsd=lite.
+    structurally_ok = make_good("gsd=lite")
+    code, card, _ = run_card(tmp_path, structurally_ok)
+    assert code == 0
+    assert "Verdict: PASS" in card
+
+    _, card, _ = run_card(tmp_path, structurally_ok, "--ticket", str(ticket))
+    assert "Verdict: FAIL" in card
+    assert "Verdict: PASS" not in card
+
+    _, card, _ = run_card(tmp_path, make_good("gsd=core"), "--ticket", str(ticket))
+    assert "Verdict: PASS" in card
