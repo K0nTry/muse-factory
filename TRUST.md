@@ -88,6 +88,6 @@ the work, and the scripts check what they hand back (`README.md`).
 
 ## Licence
 
-No open-source licence is granted yet; the licence decision is pending
-(draft text prepared locally, not merged). Third-party skills and GSD
-Core are referenced but not distributed with this repository.
+No open-source licence is granted yet; the licence decision is pending.
+Third-party skills and GSD Core are referenced but not distributed with this
+repository.

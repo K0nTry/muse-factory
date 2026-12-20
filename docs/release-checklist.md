@@ -38,9 +38,9 @@ local preview waits on the owner licence decision.
 ## Licence decision — PENDING owner/Muse
 
 - [ ] **PENDING owner/Muse:** public release beyond preview requires owner
-  licence decision; drafts held locally not merged. No open-source licence is
-  granted yet (`README.md`, `TRUST.md` Licence). Do not publish `LICENSE` or
-  `NOTICE` or claim Apache/any licence until the owner/Muse confirms.
+  licence decision. No open-source licence is granted yet (`README.md`, `TRUST.md`
+  Licence). Do not publish `LICENSE` or `NOTICE` or claim Apache/any licence until
+  the owner/Muse confirms.
 
 ## Cold-owner kit
 

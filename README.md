@@ -54,7 +54,7 @@ In every size, the same rule holds: a task is done only when its checks pass.
 
 ## Has it been tested?
 
-- **Automatic tests:** all 391 passed in a full local check on Windows on 2026-12-18. Python is the language the checks are written in.
+- **Automatic tests:** all 392 passed in a full local check on Windows on 2026-12-19. Python is the language the checks are written in.
 - **A real job:** Muse Factory built a small habit-tracker demo for its owner. All 7 of the demo's tests passed.
 - **Not proven yet:** that it works on another person's computer.
 
@@ -70,8 +70,6 @@ You need a Windows computer, Git and Python, T3 Code (the app where the agents w
 3. Tell the supervisor your goal in your own words. Muse confirms it from those words; no other agent confirms it for you.
 
 Prefer to do it yourself? Use the [install guide in Greek](docs/install.md) or the [Quick start](#quick-start) below.
-
-**Licence:** none has been granted yet. This page does not give permission to copy, change or reuse the code.
 
 *About the picture: it is an illustration. The logos are not a list of tested, included or required tools.*
 
@@ -162,7 +160,7 @@ The intent card is required before dispatch; the speed and cost limits are writt
 
 | What was tested | Result |
 |---|---|
-| Local full check, 2026-12-18 | 391 tests passing on Windows, on this tree |
+| Local full check, 2026-12-19 | 392 tests passing on Windows, on this tree |
 | CI on Windows, macOS and Ubuntu, Python 3.9 and 3.12.10 | 6/6 green on the final CI commit recorded in the evidence (204 tests then; secret scan clean) |
 | Honest success | Small sample: Gate red (exit 1) before the work, green (exit 0) after |
 | Honest failure | Impossible Gate: maximum 2 attempts, then STOP; main branch unchanged |
@@ -173,7 +171,7 @@ The intent card is required before dispatch; the speed and cost limits are writt
 | Heartbeat | Running work with a heartbeat older than 30 minutes: SUPERVISION LOST |
 | Real job for the real owner, 2026-12-14 | Habit-tracker demo. Three planned packages accepted with red-green proof, two of them built in parallel. The integration check caught test pollution, and a corrective package fixed it. Final: 7/7 tests, command-line smoke test exit 0, board DONE, close check OK. The goal was confirmed from the owner's own words; an agent executed the confirm command in the supervised run |
 
-**Limits:** prototype for supervised local use; Windows-first; not for clients, money or personal data; no licence granted yet; not yet proven on another person's computer.
+**Limits:** prototype for supervised local use; Windows-first; not for clients, money or personal data; not yet proven on another person's computer.
 
 > **Before Quick start:** read [TRUST.md](TRUST.md) — what Muse Factory reads, what it writes, and what it never does.
 
@@ -255,4 +253,4 @@ Muse Factory is developed through its own flow: changes are planned as packages,
 
 ## Licence
 
-No open-source licence is granted yet. Licence decision pending - draft text prepared locally, not merged. See also [TRUST.md](TRUST.md).
+No open-source licence is granted yet.

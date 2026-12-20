@@ -168,7 +168,7 @@ def test_readme_licence_honesty():
     text = (ROOT / 'README.md').read_text(encoding='utf-8')
     low = text.lower()
     assert 'no open-source licence is granted yet' in low
-    assert 'licence decision pending' in low
+    assert 'draft text prepared locally' not in low
     assert 'Licensed under the Apache License' not in text
     assert '[LICENSE](LICENSE)' not in text
     assert '[NOTICE](NOTICE)' not in text
@@ -199,7 +199,7 @@ def test_licence_notice_not_distributed():
     assert '[NOTICE](NOTICE)' not in text
     assert '[LICENSE](LICENSE)' not in text
     assert 'Licensed under the Apache License' not in text
-    assert 'licence decision pending' in text.lower()
+    assert 'no open-source licence is granted yet' in text.lower()
 
 
 def test_recovery_and_gate_contract():
