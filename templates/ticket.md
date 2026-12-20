@@ -1,4 +1,4 @@
-﻿# WP-000: title
+# WP-000: title
 Goal: <copied verbatim from locked PLAN WP Goal; invariant across attempts/retries/rotation; never invent or rewrite it>
 Outcome and Checks below are evidence against this Goal; they never replace it.
 Milestone: M1

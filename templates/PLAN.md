@@ -15,7 +15,6 @@ Work packages:
 ### WP-01: <title>
 Milestone: <M1>
 Goal: <enduring purpose/state this WP achieves; invariant across attempts, retries and rotation>
-Goal: <enduring purpose/state this WP achieves; invariant across attempts, retries and rotation>
 Difficulty: <S|M|L>
 Depends on: <none or WP-xx>
 May touch:

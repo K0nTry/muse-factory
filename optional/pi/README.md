@@ -9,18 +9,17 @@ inert until a human opts in.
 ## The locked flow
 
 1. Muse states the goal (one plain paragraph, `templates/SPEC.md`).
-2. The architect station drives the plan-mode template below.
-3. The architect station returns the locked PLAN in the exact format of
-   `templates/PLAN.md`.
-4. Pi / Step 5 writes one ticket per package with the ticket-split template
+2. The architect station writes the locked PLAN directly in the exact format of
+   `templates/PLAN.md` (no separate plan-mode prompt file).
+3. Pi / Step 5 writes one ticket per package with the ticket-split template
    below, in the exact format of `templates/ticket.md`.
    Right after writing tickets, Pi/splitter runs `python scripts/board.py init runs/<job>` — a Muse Factory core
    script Pi only runs — to deterministically create `runs/<job>/BOARD.md`: init computes Wave and Conflicts
    and lints flags (cycles, missing May touch, frozen overlap, missing Gate); FLAG output goes in the split
    report, and a failed/flagged init is fixed by fixing tickets, not by hand-editing BOARD.md.
-5. The orchestrator checks the tickets before any dispatch, mechanically, with
+4. The orchestrator checks the tickets before any dispatch, mechanically, with
    the check already defined in this repo.
-6. Only after the check passes does the orchestrator dispatch builders, and
+5. Only after the check passes does the orchestrator dispatch builders, and
    the normal flow (`core/flow.md`) runs unchanged.
 
 Pi is a non-builder text lane: it never plans, builds or dispatches; the architect station never writes tickets; the orchestrator checks and dispatches, and rejects a Pi lane whose HEAD or git status changed.
@@ -41,7 +40,6 @@ changed, and DONE is never rewritten — changes go in a new WP. Canonical:
 
 | File | Use |
 |---|---|
-| `optional/pi/templates/plan-mode-fable.md` | Fable-style plan-mode prompt: Muse goal -> locked PLAN. |
 | `optional/pi/templates/ticket-split-astra.md` | Astra-style ticket-split prompt: locked PLAN -> Muse Factory tickets. |
 
 ## Sources
