@@ -9,7 +9,7 @@ stops paid dispatch). Prints ALLOW or BLOCK with reasons; exit 0 on ALLOW,
 predispatch.log (timestamp, ticket, model, paid, decision, reasons).
 Free tickets never trigger the usage call.
 """
-import argparse, re, subprocess, sys
+import argparse, hashlib, re, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -59,7 +59,7 @@ def load_policy(path=None):
     return policy
 
 
-def _find_ticket(jobdir, wp):
+def _find_ticket_path(jobdir, wp):
     tdir = Path(jobdir) / 'tickets'
     found = None
     if tdir.is_dir():
@@ -67,10 +67,48 @@ def _find_ticket(jobdir, wp):
             text = path.read_text(encoding='utf-8', errors='replace')
             heading = re.search(r'^#\s*(WP-\d+)', text, re.M)
             if path.stem == wp or (heading and heading.group(1) == wp):
-                found = text
+                found = path
                 if path.stem == wp:
                     break
     return found
+
+
+def _find_ticket(jobdir, wp):
+    path = _find_ticket_path(jobdir, wp)
+    return path.read_text(encoding='utf-8', errors='replace') if path else None
+
+
+def _retry_after_failure_reason(events, wp, model, ticket_hash):
+    """Reason when this wp retries the same ticket+model after a failure event."""
+    dispatched = None
+    failures = []
+    for ev in events:
+        if ev.get('wp') != wp:
+            continue
+        etype = ev.get('type')
+        if etype == 'dispatched':
+            dispatched = ev
+            failures = []
+        elif etype == 'rejected' or (
+                etype == 'transition'
+                and (str(ev.get('status') or '').upper() in ('BLOCKED', 'STOPPED')
+                     or ev.get('fcode'))):
+            failures.append(ev)
+    if dispatched is None or not failures:
+        return None
+    d_ts = dispatched.get('ts')
+    after = [ev for ev in failures
+             if not (d_ts and ev.get('ts')) or str(ev.get('ts')) > str(d_ts)]
+    if not after:
+        return None
+    failure = after[-1]
+    current = str(model or '').strip().lower()
+    if not current or str(dispatched.get('model') or '').strip().lower() != current:
+        return None
+    if not ticket_hash or dispatched.get('ticket') != ticket_hash:
+        return None
+    return (f"same ticket and model as last dispatch after failure "
+            f"{failure.get('fcode') or 'F0'}: reroute to Muse before retrying")
 
 
 def _board_rows(jobdir):
@@ -191,6 +229,19 @@ def check(jobdir, wp, policy=None, guard_fn=None):
         reasons.append('events log broken')
     if attempt_n >= int(policy['max_attempts']):
         reasons.append(f"attempt cap reached ({attempt_n}/{policy['max_attempts']})")
+    try:
+        evs = store.read_events(jobdir)
+    except ValueError:
+        evs = None
+        if 'events log broken' not in reasons:
+            reasons.append('events log broken')
+    if evs is not None and text is not None:
+        ticket_path = _find_ticket_path(jobdir, wp)
+        ticket_hash = (hashlib.sha256(ticket_path.read_bytes()).hexdigest()
+                       if ticket_path else None)
+        retry = _retry_after_failure_reason(evs, wp, fields['Model'], ticket_hash)
+        if retry:
+            reasons.append(retry)
     free_models = policy.get('free_models', ())
     paid = _is_paid(fields['Model'], free_models)
     declared_paid = (fields['Paid'] or '').lower()
@@ -198,12 +249,6 @@ def check(jobdir, wp, policy=None, guard_fn=None):
         reasons.append(f'Paid={declared_paid} disagrees with {"paid" if paid else "free"} Model')
     if paid:
         approved = False
-        evs = None
-        try:
-            evs = store.read_events(jobdir)
-        except ValueError:
-            if 'events log broken' not in reasons:
-                reasons.append('events log broken')
         if evs is not None:
             tmodel = str(fields.get('Model') or '').strip().lower()
             for ev in evs:

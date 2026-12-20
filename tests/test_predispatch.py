@@ -495,3 +495,35 @@ def test_unknown_paid_model_without_free_suffix_blocks(tmp_path):
         job, 'WP-001', guard_fn=_guard(0, calls))
     assert decision == 'BLOCK'
     assert 'Paid=no disagrees with paid Model' in reasons
+
+
+def test_retry_same_ticket_model_after_failure_blocks(tmp_path):
+    job = tmp_path / 'job'
+    path = _ticket(job, 'WP-001')
+    _board(job, [('WP-001', 'TODO', 0)])
+    ticket_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    store.append(job, {
+        'type': 'dispatched', 'wp': 'WP-001', 'ticket': ticket_hash,
+        'model': 'opencode/muse-ember-1.1-free', 'ts': '2026-01-01T00:00:00Z',
+    })
+    store.append(job, {
+        'type': 'rejected', 'wp': 'WP-001', 'fcode': 'F4',
+        'ts': '2026-01-01T00:05:00Z',
+    })
+    assert predispatch.check(job, 'WP-001')[:2] == (
+        'BLOCK', ['same ticket and model as last dispatch after failure F4: '
+                  'reroute to Muse before retrying'])
+
+    # a failure stamped before the dispatch is not a retry blocker
+    job2 = tmp_path / 'job2'
+    path2 = _ticket(job2, 'WP-001')
+    _board(job2, [('WP-001', 'TODO', 0)])
+    store.append(job2, {
+        'type': 'dispatched', 'wp': 'WP-001',
+        'ticket': hashlib.sha256(path2.read_bytes()).hexdigest(),
+        'model': 'opencode/muse-ember-1.1-free', 'ts': '2026-01-01T00:10:00Z',
+    })
+    store.append(job2, {
+        'type': 'rejected', 'wp': 'WP-001', 'ts': '2026-01-01T00:05:00Z',
+    })
+    assert predispatch.check(job2, 'WP-001')[:2] == ('ALLOW', [])
