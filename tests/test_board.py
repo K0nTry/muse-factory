@@ -13,9 +13,19 @@ _GOAL_REQUEST = ('Please ship the thing: it works end to end and the tests pass;
 _TICKET_SPECS = {}
 
 
-def _run(*args):
+def _run(*args, cwd=None):
     return subprocess.run([sys.executable, str(BOARD), *map(str, args)], capture_output=True,
-                          text=True, encoding='utf-8', errors='replace')
+                          text=True, encoding='utf-8', errors='replace', cwd=cwd)
+
+
+def _git(repo, *args):
+    proc = subprocess.run(['git', '-c', 'user.name=test',
+                           '-c', 'user.email=test@example.invalid',
+                           '-c', 'commit.gpgsign=false', *args],
+                          cwd=repo, capture_output=True, text=True,
+                          encoding='utf-8', errors='replace')
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
 
 
 def _confirm_goal(job):
@@ -288,7 +298,10 @@ def test_reconcile_returns_file_moves_running_to_verify(tmp_path):
     assert _rows(job)['WP-001'][1] == 'VERIFY'
 
 
-def test_reconcile_verified_line_wins(tmp_path):
+def test_reconcile_verified_line_no_longer_closes(tmp_path):
+    # Bypass B1 fixed: a VERIFIED line in STATE.md no longer closes anything.
+    # The real reconcile behavior stays: a Return file moves RUNNING -> VERIFY,
+    # and DONE comes only from `accept`.
     job = tmp_path / 'job'
     _ticket(job, 'WP-001')
     _init(job)
@@ -299,7 +312,7 @@ def test_reconcile_verified_line_wins(tmp_path):
                                   encoding='utf-8')
     proc = _run('reconcile', job)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert _rows(job)['WP-001'][1] == 'DONE'
+    assert _rows(job)['WP-001'][1] == 'VERIFY'
 
 
 def test_invalid_transitions_rejected_board_unchanged(tmp_path):
@@ -524,7 +537,9 @@ def test_split_pending_flag_only_when_deps_done(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'split-pending' not in proc.stdout
     assert _rows(job)['WP-002'][9] == 'MISSING'
-    (job / 'STATE.md').write_text('VERIFIED: WP-001 evidence/x\n', encoding='utf-8')
+    # The dependency must be DONE (accept-only world: a VERIFIED line no
+    # longer closes it); a DONE row is what split-pending waits on.
+    _set_cell(job, 'WP-001', 1, 'DONE')
     proc = _run('reconcile', job)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'FLAG WP-002: split-pending: missing ticket (Ticket MISSING)' in proc.stdout
@@ -533,17 +548,55 @@ def test_split_pending_flag_only_when_deps_done(tmp_path):
 
 def test_close_check_partial_then_done_then_extra(tmp_path):
     job = tmp_path / 'job'
-    specs = [dict(wp='WP-001', may=('src/a.py',), gate='python gate1.py', checks=('C-01',))]
+    specs = [dict(wp='WP-001', may=('src/a.py', 'gate1.py'), gate='python gate1.py',
+                  checks=('C-01',))]
     plan = _write_plan(job, _plan_text(specs))
     assert _run('init', job, '--plan', plan).returncode == 0
-    _ticket(job, 'WP-001', may=('src/a.py',), gate='python gate1.py',
+    _ticket(job, 'WP-001', may=('src/a.py', 'gate1.py'), gate='python gate1.py',
             checks=['C-01'], plan_rev='r1')
     proc = _run('reconcile', job, '--close-check')
     assert proc.returncode == 1, proc.stdout
+    # A VERIFIED line alone no longer closes anything (bypass B1): without a
+    # dispatched package and an accepted event the board stays open.
     (job / 'STATE.md').write_text('VERIFIED: WP-001 evidence/x\n', encoding='utf-8')
     proc = _run('reconcile', job, '--close-check')
+    assert proc.returncode == 1, proc.stdout
+    assert _rows(job)['WP-001'][1] != 'DONE'
+    # The only path to DONE: dispatch at base in a real repo, work on a
+    # branch, Return, then `accept` — close-check re-proves and exits 0.
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git(repo, 'init', '-q')
+    (repo / 'README.md').write_text('base\n', encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-q', '-m', 'base')
+    base = _git(repo, 'rev-parse', 'HEAD')
+    _git(repo, 'checkout', '-q', '-b', 'work/wp-001')
+    proc = _run('transition', job, 'WP-001', 'RUNNING', '--owner', 'b1',
+                '--attempt', '1', cwd=repo)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (repo / 'src').mkdir()
+    (repo / 'src' / 'a.py').write_text('VALUE = 2\n', encoding='utf-8')
+    (repo / 'gate1.py').write_text('import sys\nsys.exit(0)\n', encoding='utf-8')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-q', '-m', 'work')
+    head = _git(repo, 'rev-parse', 'HEAD')
+    ret = job / 'returns' / 'WP-001.md'
+    ret.parent.mkdir(parents=True, exist_ok=True)
+    ret.write_text('\n'.join([
+        '# Return WP-001', 'STATUS: PASS', 'Attempt: 1 of 2',
+        f'Identity: branch=work/wp-001 base={base} head={head}',
+        'Skills: unlazy=loaded ponytail=lite gsd=core:gsd-fast', 'Commits:',
+        f'- {head} set VALUE to 2 and add gate', 'Gate: python gate1.py',
+        'exit=0', '0 passed in 0.01s', 'Checks:',
+        '- C-01: PASS python gate1.py exit=0', 'Files:', '- src/a.py',
+        '- gate1.py', 'UNCHECKED: none',
+        'Notes: gate red on base, green on head.']) + '\n', encoding='utf-8')
+    proc = _run('accept', job, 'WP-001', cwd=repo)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert _rows(job)['WP-001'][1] == 'DONE' and _rows(job)['WP-001'][9] == 'LINTED'
+    proc = _run('reconcile', job, '--close-check')
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     _ticket(job, 'WP-099', may=('src/z.py',), gate='python gate9.py')
     proc = _run('reconcile', job, '--close-check')
     assert proc.returncode == 1, proc.stdout
@@ -625,7 +678,9 @@ def test_amendment_done_never_rewritten(tmp_path):
     assert _run('init', job, '--plan', plan).returncode == 0
     assert _run('transition', job, 'WP-001', 'RUNNING').returncode == 0
     assert _run('transition', job, 'WP-001', 'VERIFY').returncode == 0
-    assert _run('transition', job, 'WP-001', 'DONE').returncode == 0
+    # DONE is no longer a manual transition (bypass B2); what the test proves
+    # is that an already-DONE row survives a ticket amendment untouched.
+    _set_cell(job, 'WP-001', 1, 'DONE')
     before = _rows(job)['WP-001']
     _ticket(job, 'WP-001', deps='WP-002', may=('src/other.py',), gate='python gate1.py',
             checks=['C-01'], plan_rev='r1')

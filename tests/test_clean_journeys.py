@@ -43,16 +43,16 @@ def _commit(repo, message):
     return _git(repo, 'rev-parse', 'HEAD')
 
 
-def _repo(tmp_path, name, base_value, head_value, comment=False):
+def _repo_base(tmp_path, name):
+    """A repo at its base commit on the builder branch: dispatch happens here,
+    the builder's commits come after (head is derived from git at accept)."""
     repo = tmp_path / name
     repo.mkdir()
     _git(repo, 'init', '-q')
-    (repo / 'impl.py').write_text(f'VALUE = {base_value}\n', encoding='utf-8')
+    (repo / 'impl.py').write_text('VALUE = 1\n', encoding='utf-8')
     base = _commit(repo, 'base')
-    head_text = f'VALUE = {head_value}\n' + ('# comment\n' if comment else '')
-    (repo / 'impl.py').write_text(head_text, encoding='utf-8')
-    head = _commit(repo, 'head')
-    return repo, base, head
+    _git(repo, 'checkout', '-q', '-b', 'work/wp-01')
+    return repo, base
 
 
 def _plan_text():
@@ -85,8 +85,14 @@ def _plan_text():
     ]) + '\n'
 
 
+_RULES_SRC = (ROOT / 'templates' / 'ticket.md').read_text(encoding='utf-8')
+_CANONICAL_RULES = _RULES_SRC[_RULES_SRC.index('\nRules:') + 1:].splitlines()
+
+
 def _ticket_text():
-    return '\n'.join([
+    # The canonical Rules block: predispatch (transition to RUNNING) requires
+    # it, and return_check then enforces the builder-lane skills report.
+    lines = [
         '# WP-01: set value',
         'Goal: impl.py exposes VALUE 2',
         'Outcome and Checks below are evidence against this Goal; they never replace it.',
@@ -110,9 +116,8 @@ def _ticket_text():
         'Gate: ' + GATE_CMD,
         'Gate resource: none',
         'Return: write returns/WP-01.md (do not commit it) and stop.',
-        'Rules:',
-        'Load skills: unlazy (whole) and ponytail at level lite before work.',
-    ]) + '\n'
+    ]
+    return '\n'.join(lines + _CANONICAL_RULES) + '\n'
 
 
 def _write_return(path, base, head, branch, gate_proc):
@@ -122,7 +127,7 @@ def _write_return(path, base, head, branch, gate_proc):
         'STATUS: PASS',
         'Attempt: 1 of 2',
         f'Identity: branch={branch} base={base} head={head}',
-        'Skills: unlazy=loaded ponytail=lite gsd=lite',
+        'Skills: unlazy=loaded ponytail=lite gsd=core:gsd-fast',
         'Commits:',
         f'- {head} set impl.VALUE to 2',
         f'Gate: {GATE_CMD}',
@@ -136,6 +141,13 @@ def _write_return(path, base, head, branch, gate_proc):
         'Notes: gate red on base, green on head.',
     ]
     path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def _row_status(job, wp):
+    for line in (job / 'BOARD.md').read_text(encoding='utf-8').splitlines():
+        if line.startswith(f'| {wp} |'):
+            return line.split('|')[2].strip()
+    return None
 
 
 def test_j1_happy_owner_confirmed(tmp_path):

@@ -728,9 +728,12 @@ def _proof_reasons(job, wp, repo, branch, base, head, ticket_path, return_path,
     if verdict != 'ACCEPT':
         detail = f': {"; ".join(rc_reasons)}' if rc_reasons else ''
         reasons.append(f'return_check {verdict}{detail}')
-    gate_cmd = parse_ticket(ticket_path)['gate'].strip('`"\' ')
+    # The Gate command may legitimately carry shell quotes (e.g. a quoted
+    # interpreter path); pass it through verbatim — stripping quotes would
+    # break the shell parsing red_green relies on.
+    gate_cmd = parse_ticket(ticket_path)['gate']
     proof['gate'] = gate_cmd
-    if not gate_cmd:
+    if not gate_cmd.strip('`"\' '):
         reasons.append('ticket has no Gate command')
     else:
         try:
@@ -809,34 +812,36 @@ def cmd_accept(args):
         return 2
     ticket_path = job / 'tickets' / f'{wp}.md'
     return_path = job / 'returns' / f'{wp}.md'
-    reasons, proof, refs = _accept_proof(job, wp, row, ticket_path, return_path)
-    if reasons:
-        try:
-            store.append(job, {'type': 'rejected', 'wp': wp,
-                               'reasons': reasons, 'ts': now_iso()})
-        except (OSError, TimeoutError) as exc:
-            print(f'warning: cannot record rejected event: {exc}', file=sys.stderr)
-        print('REJECT')
-        for reason in reasons:
-            print(f'- {reason}', file=sys.stderr)
-        return 1
-    repo, branch, base, head = refs
-    store.append(job, {'type': 'accepted', 'wp': wp, 'repo': repo,
-                       'branch': branch, 'base': base, 'head': head,
-                       'ticket': hashlib.sha256(ticket_path.read_bytes()).hexdigest(),
-                       'files': proof['files'], 'base_exit': proof['base_exit'],
-                       'head_exit': proof['head_exit'], 'ts': now_iso()})
-    evidence = job / 'evidence'
-    evidence.mkdir(parents=True, exist_ok=True)
-    (evidence / f'{wp}-gate.txt').write_text(
-        f'repo: {repo}\nbranch: {branch}\nbase: {base}\nhead: {head}\n'
-        f'gate: {proof["gate"]}\nbase exit={proof["base_exit"]}\n'
-        f'head exit={proof["head_exit"]}\nRED-GREEN: OK\n'
-        f'files: {", ".join(proof["files"])}\naccepted: {now_iso()}\n',
-        encoding='utf-8')
-    row['status'] = 'DONE'
-    row['updated'] = now_iso()
-    write_board(board_path, rows)
+    with store.lock(job):
+        reasons, proof, refs = _accept_proof(job, wp, row, ticket_path, return_path)
+        if reasons:
+            try:
+                store.append(job, {'type': 'rejected', 'wp': wp,
+                                   'reasons': reasons, 'ts': now_iso()})
+            except (OSError, TimeoutError) as exc:
+                print(f'warning: cannot record rejected event: {exc}',
+                      file=sys.stderr)
+            print('REJECT')
+            for reason in reasons:
+                print(f'- {reason}', file=sys.stderr)
+            return 1
+        repo, branch, base, head = refs
+        store.append(job, {'type': 'accepted', 'wp': wp, 'repo': repo,
+                           'branch': branch, 'base': base, 'head': head,
+                           'ticket': hashlib.sha256(ticket_path.read_bytes()).hexdigest(),
+                           'files': proof['files'], 'base_exit': proof['base_exit'],
+                           'head_exit': proof['head_exit'], 'ts': now_iso()})
+        evidence = job / 'evidence'
+        evidence.mkdir(parents=True, exist_ok=True)
+        (evidence / f'{wp}-gate.txt').write_text(
+            f'repo: {repo}\nbranch: {branch}\nbase: {base}\nhead: {head}\n'
+            f'gate: {proof["gate"]}\nbase exit={proof["base_exit"]}\n'
+            f'head exit={proof["head_exit"]}\nRED-GREEN: OK\n'
+            f'files: {", ".join(proof["files"])}\naccepted: {now_iso()}\n',
+            encoding='utf-8')
+        row['status'] = 'DONE'
+        row['updated'] = now_iso()
+        write_board(board_path, rows)
     print('ACCEPT')
     print(format_row(row))
     return 0
@@ -971,6 +976,11 @@ def cmd_reconcile(args):
     if not board_path.is_file():
         print(f'error: board missing: {board_path}', file=sys.stderr)
         return 2
+    with store.lock(job):
+        return _reconcile_locked(args, job, board_path)
+
+
+def _reconcile_locked(args, job, board_path):
     rows = parse_board(board_path)
     lost_line = _supervision_lost_line(job, rows)
     tickets, flags = parse_tickets(job)
@@ -1222,6 +1232,11 @@ def cmd_transition(args):
         print(f'error: unknown WP: {args.wp}', file=sys.stderr)
         return 2
     target = str(args.status).upper()
+    if target == 'DONE':
+        print(f'error: DONE is not a manual transition for {args.wp}; the only '
+              'path to DONE is `board.py accept <job> <wp>` (mechanical proof)',
+              file=sys.stderr)
+        return 1
     current = row['status']
     provided = args.owner is not None or args.attempt is not None or args.note is not None
     valid = target in STATUSES and (
@@ -1236,21 +1251,36 @@ def cmd_transition(args):
         return 2
     if target == 'RUNNING' and current != 'RUNNING' and _predispatch_block(job, args.wp):
         return 3
-    if args.attempt is not None:
-        row['attempt'] = args.attempt
-    elif current == 'VERIFY' and target in ('TODO', 'BLOCKED'):
-        row['attempt'] += 1
-    row['status'] = target
-    if args.owner is not None:
-        row['owner'] = sanitize_cell(args.owner)
-    if args.note is not None:
-        row['note'] = sanitize_cell(args.note)
-    plan = load_plan(job)
-    if plan is not None:
-        tickets, _flags = parse_tickets(job)
-        row['ticket'] = ticket_state(row['wp'], tickets, plan)
-    row['updated'] = now_iso()
-    write_board(board_path, rows)
+    with store.lock(job):
+        if args.attempt is not None:
+            row['attempt'] = args.attempt
+        elif current == 'VERIFY' and target in ('TODO', 'BLOCKED'):
+            row['attempt'] += 1
+        row['status'] = target
+        if args.owner is not None:
+            row['owner'] = sanitize_cell(args.owner)
+        if args.note is not None:
+            row['note'] = sanitize_cell(args.note)
+        plan = load_plan(job)
+        if plan is not None:
+            tickets, _flags = parse_tickets(job)
+            row['ticket'] = ticket_state(row['wp'], tickets, plan)
+        row['updated'] = now_iso()
+        if target == 'RUNNING':
+            # Dispatch record for `accept`: the refs come from the cwd's git
+            # repo (dispatch runs inside the package repo). No repo -> empty
+            # fields -> accept refuses later (fail closed).
+            toplevel, branch, head_sha = _git_cwd_info()
+            ticket_path = job / 'tickets' / f'{args.wp}.md'
+            store.append(job, {
+                'type': 'dispatched', 'wp': args.wp,
+                'repo': toplevel or '', 'branch': branch or '',
+                'base': head_sha or '',
+                'ticket': (hashlib.sha256(ticket_path.read_bytes()).hexdigest()
+                           if ticket_path.is_file() else ''),
+                'owner': row['owner'], 'attempt': row['attempt'],
+                'ts': now_iso()})
+        write_board(board_path, rows)
     print(format_row(row))
     return 0
 
@@ -1284,6 +1314,10 @@ def main(argv=None):
     p.add_argument('--owner', default=None)
     p.add_argument('--attempt', type=int, default=None)
     p.add_argument('--note', default=None)
+    p = sub.add_parser('accept',
+                       help='the only path to DONE: mechanical proof of one package')
+    p.add_argument('jobdir')
+    p.add_argument('wp')
     args = parser.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -1299,6 +1333,8 @@ def main(argv=None):
         return cmd_confirm_goal(args)
     if args.command == 'status':
         return cmd_status(args)
+    if args.command == 'accept':
+        return cmd_accept(args)
     return cmd_transition(args)
 
 
