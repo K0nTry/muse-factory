@@ -1,14 +1,16 @@
 """Usage guard tests: temp-home fixtures for --guard exit codes 3/4/0."""
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import usage_picture  # noqa: E402
 
-RESET = "2026-01-01T00:00:00+00:00"
-EPOCH = 1767225600  # 2026-01-01T00:00:00Z
+_NOW = datetime.now(timezone.utc)
+RESET = (_NOW + timedelta(days=1)).isoformat()
+EPOCH = int((_NOW + timedelta(hours=1)).timestamp())
 
 
 def _write_claude(home, five=10, seven=10):
