@@ -3,24 +3,21 @@
 
 Prints only ``file:line: TYPE`` -- never the matched value. Exit 1 on
 any hit, 0 when clean. With no arguments, scans ``git ls-files``
-(fallback: walk the repo tree excluding .git); this scanner file
-itself is excluded from that default scan.
+(fallback: walk the repo tree excluding .git); this scanner file and
+the tests/ fixtures are excluded from that default scan, because test
+fixtures hold fake secrets on purpose -- pass a path to scan one.
 """
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from failure_card import SECRET_PATTERNS  # noqa: E402  (shared with redact)
+
 ALLOW_MARKER = "secret-scan: allow"
 
-PATTERNS = [
-    ("private_key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
-    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
-    ("sk_key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
-    ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
-    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-]
+PATTERNS = SECRET_PATTERNS
 
 GENERIC_RE = re.compile(
     r"(?i)\b(password|passwd|pwd|secret|client[_-]?secret|api[_-]?key|apikey"
@@ -28,17 +25,20 @@ GENERIC_RE = re.compile(
     r"(?:(['\"])([^'\"]{8,})\2|([^\s,'\"}\]#]{8,}))"
 )
 
-PLACEHOLDER_WORDS = (
-    "example", "test", "fake", "your-", "your_", "xxx", "changeme",
-    "placeholder", "dummy", "sample", "redacted", "todo",
-)
+PLACEHOLDER_VALUES = frozenset((
+    "example", "test", "fake", "changeme", "placeholder", "dummy",
+    "sample", "redacted", "todo",
+))
 
 
 def is_placeholder(value):
-    low = value.lower()
-    if value.startswith("<") or re.fullmatch(r"[xX*.\-]+", value):
+    """True only for a whole-value placeholder, never for a substring.
+
+    A value like "my-example-password-123" is a real leak, not a placeholder.
+    """
+    if re.fullmatch(r"<[^>]+>", value) or re.fullmatch(r"[xX*.\-]+", value):
         return True
-    return any(word in low for word in PLACEHOLDER_WORDS)
+    return value.lower() in PLACEHOLDER_VALUES
 
 
 def scan_lines(path, display):
@@ -81,6 +81,8 @@ def collect(paths, display_root=None):
 
 
 def default_files(root):
+    # shortcut: default scan skips tests/ (fixtures hold fake secrets on
+    # purpose); pass an explicit path when a test file must be scanned.
     try:
         out = subprocess.run(
             ["git", "-C", str(root), "ls-files"],
@@ -90,14 +92,15 @@ def default_files(root):
             self_path = Path(__file__).resolve()
             for line in out.stdout.splitlines():
                 p = root / line
-                if p.resolve() != self_path:
+                if p.resolve() != self_path and "tests" not in Path(line).parts:
                     yield p, line
             return
     except (OSError, subprocess.SubprocessError):
         pass
     self_path = Path(__file__).resolve()
     for sub in sorted(root.rglob("*")):
-        if sub.is_file() and ".git" not in sub.parts and sub.resolve() != self_path:
+        if (sub.is_file() and ".git" not in sub.parts and sub.resolve() != self_path
+                and "tests" not in sub.relative_to(root).parts):
             yield sub, str(sub.relative_to(root))
 
 

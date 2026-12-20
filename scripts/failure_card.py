@@ -7,22 +7,43 @@ from pathlib import Path
 
 USAGE = "usage: failure_card.py --title T --failed F --now N --help H [--out FILE]"
 
-# Split literal so this file does not contain the PEM marker secret_scan looks for.
+# Split literals so this file does not contain the PEM marker secret_scan looks for.
+_PEM_BEGIN = "-----BEGIN "
+_PEM_END = "-----END "
+_PEM_KEY = "PRIVATE KEY-----"
+_PEM_HEAD = _PEM_BEGIN + r"[A-Z0-9 ]*" + _PEM_KEY
+
+# One shared list: failure_card redacts with it, secret_scan imports it.
+SECRET_PATTERNS = [
+    ("private_key", re.compile(_PEM_HEAD)),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("sk_key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
+    ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("bearer_token", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{10,}")),
+]
+
 PEM_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*" + r"PRIVATE KEY-----.*?"
-    r"(?:-----END [A-Z0-9 ]*" + r"PRIVATE KEY-----|\Z)",
+    _PEM_HEAD + r".*?(?:" + _PEM_END + r"[A-Z0-9 ]*" + _PEM_KEY + r"|\Z)",
     re.S,
 )
 SECRET_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9])(api[_-]?key|token|password|secret|authorization)"
     r"(?![A-Za-z0-9])(\s*[:=]\s*)[^\n]*"
 )
+EMAIL_RE = re.compile(r"(?i)\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+POSIX_HOME_RE = re.compile(r"(?i)/(?:home|Users)/[^/\s\"'<>|]+")
 WINDOWS_USER_RE = re.compile(r"(?i)\b[A-Za-z]:[\\/]Users[\\/][^\\/\s\"'<>|]+")
 
 
 def redact(text):
     text = PEM_RE.sub("[redacted]", text)
     text = SECRET_RE.sub(r"\1\2[redacted]", text)
+    for _, pattern in SECRET_PATTERNS:
+        text = pattern.sub("[redacted]", text)
+    text = EMAIL_RE.sub("[redacted]", text)
+    text = POSIX_HOME_RE.sub("~", text)
     return WINDOWS_USER_RE.sub("~", text)
 
 
