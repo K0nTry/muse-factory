@@ -3,20 +3,22 @@
 
 Run from anywhere:  python scripts/lifecycle.py [--root DIR] <command>
 Root defaults to the repo root (parent of scripts/). Uninstall touches
-only adapter/config.yaml and adapter/config.yaml.bak — nothing else,
-ever.
+only adapter/config.yaml, adapter/config.yaml.bak and its dated
+config.yaml.bak-* copies — nothing else, ever.
 """
 import argparse
 import ast
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PARTS = ("adapter", "config.yaml")
 BACKUP_PARTS = ("adapter", "config.yaml.bak")
 UNINSTALL_TARGETS = (CONFIG_PARTS, BACKUP_PARTS)
+DATED_BACKUP_GLOB = "config.yaml.bak-*"
 
 
 def config_path(root):
@@ -27,27 +29,52 @@ def backup_path(root):
     return Path(root).joinpath(*BACKUP_PARTS)
 
 
+def dated_backup_path(root):
+    """A new adapter/config.yaml.bak-YYYYMMDD-HHMMSS path (UTC), suffixed -1, -2... if taken."""
+    adapter = Path(root) / "adapter"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    path = adapter / f"config.yaml.bak-{stamp}"
+    n = 1
+    while path.exists():
+        path = adapter / f"config.yaml.bak-{stamp}-{n}"
+        n += 1
+    return path
+
+
 def backup_config(root):
-    """Copy adapter/config.yaml to .bak (overwrite). Return bak path or None."""
+    """Copy adapter/config.yaml to a dated backup and to .bak (overwrite).
+
+    Return the plain .bak path or None when there is no config.
+    """
     config, bak = config_path(root), backup_path(root)
     if not config.exists():
         return None
+    shutil.copyfile(config, dated_backup_path(root))
     shutil.copyfile(config, bak)
     return bak
 
 
 def restore_config(root):
-    """Copy .bak over adapter/config.yaml. Return True if a backup existed."""
-    bak = backup_path(root)
+    """Save the current config as a dated copy, then copy .bak over it.
+
+    Return True if a backup existed.
+    """
+    bak, config = backup_path(root), config_path(root)
     if not bak.exists():
         return False
-    shutil.copyfile(bak, config_path(root))
+    if config.exists():
+        shutil.copyfile(config, dated_backup_path(root))
+    shutil.copyfile(bak, config)
     return True
 
 
 def uninstall_targets(root):
     root = Path(root)
-    return [root.joinpath(*parts) for parts in UNINSTALL_TARGETS]
+    targets = [root.joinpath(*parts) for parts in UNINSTALL_TARGETS]
+    adapter = root / "adapter"
+    if adapter.is_dir():
+        targets.extend(sorted(adapter.glob(DATED_BACKUP_GLOB)))
+    return targets
 
 
 def detected_third_party(root):
@@ -130,7 +157,7 @@ def cmd_uninstall(root, dry_run=False):
             print(f"removed {path}")
         else:
             print(f"absent {path}")
-    print("remaining untouched: repo files outside adapter/config.yaml[.bak]")
+    print("remaining untouched: repo files outside adapter/config.yaml[.bak[-*]]")
     print("remaining untouched: runs/ job files (not deleted)")
     return 0
 

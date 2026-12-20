@@ -4,10 +4,12 @@
 Run from anywhere:  python scripts/setup.py
 No package installs, nothing outside this folder is touched, no secrets.
 """
+import contextlib
 import hashlib
 import importlib.util
 import inspect
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -144,6 +146,23 @@ class _MonkeyPatchShim:
         self._undo.clear()
 
 
+@contextlib.contextmanager
+def _fresh_tmpdir():
+    """TemporaryDirectory that still works when the shared temp dir is broken."""
+    try:
+        td = tempfile.TemporaryDirectory()
+    except Exception:
+        # shortcut: only handles TemporaryDirectory itself failing, upgrade if mkdtemp can fail too
+        path = tempfile.mkdtemp(prefix="factory-test-")
+        try:
+            yield Path(path)
+        finally:
+            shutil.rmtree(path, ignore_errors=True)
+        return
+    with td:
+        yield Path(td.name)
+
+
 def call_test(fn):
     """Run one test, supplying the small pytest-style fixtures it may ask for."""
     params = inspect.signature(fn).parameters
@@ -161,9 +180,9 @@ def call_test(fn):
         contexts.append(capsys)
         kwargs["capsys"] = capsys
     if "tmp_path" in params:
-        td = tempfile.TemporaryDirectory()
+        td = _fresh_tmpdir()
+        kwargs["tmp_path"] = td.__enter__()
         contexts.append(td)
-        kwargs["tmp_path"] = Path(td.name)
     try:
         fn(**kwargs)
     finally:
@@ -201,9 +220,12 @@ def run_test_file(test_file, problems):
 def run_tests(problems):
     if importlib.util.find_spec("pytest") is not None:
         print("Τεστ: εκτελούνται με pytest (pip install -r requirements-dev.txt).")
-        proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "tests"],
-            cwd=ROOT, capture_output=True, text=True)
+        with _fresh_tmpdir() as tmp:
+            env = dict(os.environ, TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp))
+            proc = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "tests",
+                 f"--basetemp={tmp / 'run'}"],
+                cwd=ROOT, capture_output=True, text=True, env=env)
         tail = "\n".join((proc.stdout + proc.stderr).splitlines()[-5:])
         print(tail)
         if proc.returncode != 0:

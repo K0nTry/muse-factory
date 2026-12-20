@@ -44,6 +44,27 @@ def test_backup_creates_identical_bak(tmp_path):
     assert bak.read_text(encoding="utf-8") == CONFIG
 
 
+def test_backup_keeps_a_dated_copy_per_backup(tmp_path):
+    root = _make_root(tmp_path)
+    first = lifecycle.backup_config(root)
+    second = lifecycle.backup_config(root)
+    dated = sorted((root / "adapter").glob("config.yaml.bak-*"))
+    assert first == second == root / "adapter" / "config.yaml.bak"
+    assert len(dated) == 2
+    assert all(p.read_text(encoding="utf-8") == CONFIG for p in dated)
+
+
+def test_rollback_preserves_current_config_as_dated_copy(tmp_path):
+    root = _make_root(tmp_path)
+    lifecycle.backup_config(root)
+    (root / "adapter" / "config.yaml").write_text("modified\n", encoding="utf-8")
+    assert lifecycle.restore_config(root)
+    dated_texts = [p.read_text(encoding="utf-8")
+                   for p in (root / "adapter").glob("config.yaml.bak-*")]
+    assert "modified\n" in dated_texts
+    assert (root / "adapter" / "config.yaml.bak").read_text(encoding="utf-8") == CONFIG
+
+
 def test_rollback_restores_modified_config(tmp_path):
     root = _make_root(tmp_path)
     lifecycle.backup_config(root)

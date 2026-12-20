@@ -57,6 +57,15 @@ def test_codex_hash_mismatch(tmp_path):
     assert "SHA-256" in problems[0]
 
 
+def test_fresh_tmpdir_survives_broken_temporary_directory(monkeypatch):
+    def broken_tmpdir(*a, **k):
+        raise OSError("broken temp")
+    monkeypatch.setattr(setup.tempfile, "TemporaryDirectory", broken_tmpdir)
+    with setup._fresh_tmpdir() as tmp:
+        (tmp / "x.txt").write_text("ok", encoding="utf-8")
+        assert (tmp / "x.txt").read_text(encoding="utf-8") == "ok"
+
+
 def test_discovers_all_test_files():
     expected = sorted((ROOT / "tests").glob("test_*.py"))
     assert setup.discover_test_files() == expected
