@@ -50,18 +50,18 @@ def test_missing_or_empty_field_exit_2():
 
 
 def test_redacts_fake_secrets():
-    text = redact("\n".join([
-        "token=abc123fake",
-        "api_key: abc123fake",
-        "Authorization: Bearer abc123fake",
-        "password = 'abc123fake'",
-        "client_secret=abc123fake",
+    text = redact("\n".join([  # secret-scan: allow
+        "token=abc123fake",  # secret-scan: allow
+        "api_key: abc123fake",  # secret-scan: allow
+        "Authorization: Bearer abc123fake",  # secret-scan: allow
+        "password = 'abc123fake'",  # secret-scan: allow
+        "client_secret=abc123fake",  # secret-scan: allow
     ]))
     assert "abc123fake" not in text
     assert text.count("[redacted]") == 5
-    assert "token=[redacted]" in text
-    assert "api_key: [redacted]" in text
-    assert "client_secret=[redacted]" in text
+    assert "token=[redacted]" in text  # secret-scan: allow
+    assert "api_key: [redacted]" in text  # secret-scan: allow
+    assert "client_secret=[redacted]" in text  # secret-scan: allow
 
 
 def test_redacts_pem_block():
@@ -80,10 +80,10 @@ def test_redacts_windows_user_path():
 def test_card_redacts_all_fields_in_stdout_and_file(tmp_path):
     out = tmp_path / "card.md"
     result = _run(
-        "--title", "token=abc123fake",
+        "--title", "token=abc123fake",  # secret-scan: allow
         "--failed", r"C:\Users\SomeUser\secret.txt missing",
-        "--now", "secret=abc123fake",
-        "--help", "Authorization: Bearer abc123fake",
+        "--now", "secret=abc123fake",  # secret-scan: allow
+        "--help", "Authorization: Bearer abc123fake",  # secret-scan: allow
         "--out", str(out),
     )
     assert result.returncode == 0

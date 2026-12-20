@@ -80,9 +80,13 @@ def collect(paths, display_root=None):
             yield p, str(p)
 
 
+FROZEN_BYPASS_FIXTURES = {"tests/test_bypass_p3.py", "tests/test_bypass_p4.py"}
+
+
 def default_files(root):
-    # shortcut: default scan skips tests/ (fixtures hold fake secrets on
-    # purpose); pass an explicit path when a test file must be scanned.
+    # Frozen bypass fixtures plant secret-shaped literals by design and
+    # cannot carry allow markers; everything else (including other tests,
+    # whose fake secrets use concatenation or the allow marker) is scanned.
     try:
         out = subprocess.run(
             ["git", "-C", str(root), "ls-files"],
@@ -92,7 +96,7 @@ def default_files(root):
             self_path = Path(__file__).resolve()
             for line in out.stdout.splitlines():
                 p = root / line
-                if p.resolve() != self_path and "tests" not in Path(line).parts:
+                if p.resolve() != self_path and line.replace("\\", "/") not in FROZEN_BYPASS_FIXTURES:
                     yield p, line
             return
     except (OSError, subprocess.SubprocessError):
@@ -100,7 +104,7 @@ def default_files(root):
     self_path = Path(__file__).resolve()
     for sub in sorted(root.rglob("*")):
         if (sub.is_file() and ".git" not in sub.parts and sub.resolve() != self_path
-                and "tests" not in sub.relative_to(root).parts):
+                and sub.relative_to(root).as_posix() not in FROZEN_BYPASS_FIXTURES):
             yield sub, str(sub.relative_to(root))
 
 

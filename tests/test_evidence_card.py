@@ -62,7 +62,7 @@ def test_fail_status(tmp_path):
 
 
 def test_redaction(tmp_path):
-    notes = r"see C:\Users\SomeUser\path token=abc123fake done"
+    notes = r"see C:\Users\SomeUser\path token=abc123fake done"  # secret-scan: allow
     code, card, _ = run_card(tmp_path, make_return(notes=notes))
     assert code == 0
     assert "abc123fake" not in card
