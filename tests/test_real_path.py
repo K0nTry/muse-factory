@@ -178,7 +178,7 @@ def test_real_happy_path_confirm_to_close_check(tmp_path):
     base = _commit(repo, 'base')
     _git(repo, 'checkout', '-q', '-b', BRANCH)
     proc = _run(BOARD, 'transition', job, 'WP-01', 'RUNNING',
-                '--owner', 'builder-1', '--attempt', '1', cwd=repo)
+                '--owner', 'builder-1', cwd=repo)
     assert proc.returncode == 0, _out(proc)
     assert _rows(job)['WP-01'][1] == 'RUNNING'
 
