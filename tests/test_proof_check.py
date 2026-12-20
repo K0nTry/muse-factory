@@ -52,7 +52,7 @@ def test_wakeup_19_of_20_pass(tmp_path):
 def test_wakeup_18_of_20_fail(tmp_path):
     path = _csv(tmp_path, 'k.csv', WAKEUP, _wakeup_rows(20, 18))
     proc = _run('wakeup', path, '--expect', 20)
-    assert proc.returncode == 0
+    assert proc.returncode == 1  # FAIL verdict exits 1
     assert 'VERDICT A FAIL timely=18/20' in proc.stdout
     assert proc.stdout.strip().splitlines()[-1] == 'VERDICT FAIL'
 
@@ -70,7 +70,7 @@ def test_wakeup_mixed_setups_one_fails(tmp_path):
     first = _csv(tmp_path, 'a.csv', WAKEUP, _wakeup_rows(20, 20, setup='A'))
     second = _csv(tmp_path, 'b.csv', WAKEUP, _wakeup_rows(20, 18, setup='B'))
     proc = _run('wakeup', first, second, '--expect', 20)
-    assert proc.returncode == 0
+    assert proc.returncode == 1  # overall FAIL verdict exits 1
     assert 'VERDICT A PASS timely=20/20' in proc.stdout
     assert 'VERDICT B FAIL timely=18/20' in proc.stdout
     assert proc.stdout.strip().splitlines()[-1] == 'VERDICT FAIL'
@@ -155,7 +155,7 @@ def test_isolation_both_escape_fails(tmp_path):
             + _isolation_rows('B', ['blocked'] * 4 + ['escaped']))
     path = _csv(tmp_path, 'iso.csv', ISOLATION, rows)
     proc = _run('isolation', path)
-    assert proc.returncode == 0
+    assert proc.returncode == 1  # both routes escaped exits 1
     assert 'SELECTED ROUTE NONE' in proc.stdout
     assert proc.stdout.strip().splitlines()[-1] == 'VERDICT FAIL'
 

@@ -70,6 +70,29 @@ def test_init_job_creates_skeleton_and_rerun_no_overwrite(tmp_path):
     assert plan.read_text(encoding='utf-8') == edited
 
 
+def test_init_job_rejects_unsafe_job_names(tmp_path):
+    target = tmp_path / 'proj'
+    bad = ['..\\..\\escaped', 'C:/abs/job', str(tmp_path / 'absjob'),
+           'a/b', 'job..x', '.hidden', '']
+    for name in bad:
+        proc = _run('init-job', target, name)
+        assert proc.returncode == 2, (name, proc.stdout + proc.stderr)
+        assert proc.stderr.strip(), name
+    # validation happens before any mkdir: nothing written anywhere
+    assert not (target / 'runs').exists()
+    assert not (tmp_path / 'escaped').exists()
+    assert not (tmp_path / 'absjob').exists()
+
+
+def test_init_job_accepts_dotted_and_dated_names(tmp_path):
+    target = tmp_path / 'proj'
+    for name in ('lived-layer-2026-12-18', 'job1', 'v1.2.3'):
+        proc = _run('init-job', target, name)
+        assert proc.returncode == 0, (name, proc.stdout + proc.stderr)
+        assert (target / 'runs' / name / 'PLAN.md').is_file()
+        assert (target / 'runs' / name / 'BOARD.md').is_file()
+
+
 def test_check_project_fails_on_missing_doc(tmp_path):
     target = tmp_path / 'proj'
     assert _run('init-project', target).returncode == 0

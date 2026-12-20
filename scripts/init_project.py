@@ -11,6 +11,7 @@ BOARD_TEXT = '# BOARD\n\n' + HEADER + '\n' + SEPARATOR + '\n'
 TOKEN_RE = re.compile(r'<[A-Z][A-Z0-9_-]*>')
 WORD_RE = re.compile(r'\bPLACEHOLDER\b')
 HEADING_RE = re.compile(r'^#{1,2}\s+(.+?)\s*$')
+JOB_NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
 
 
 def _copy_never_overwrite(src, dst, label):
@@ -44,7 +45,23 @@ def cmd_init_project(args):
     return 0
 
 
+def _valid_job_name(name):
+    """One safe path component: alnum first, then letters/digits/._-
+    (no separators, no drive, no '..' component), non-empty."""
+    if not name or not JOB_NAME_RE.fullmatch(name):
+        return False
+    if '..' in name:
+        return False
+    return True
+
+
 def cmd_init_job(args):
+    job = args.job
+    if not _valid_job_name(job):
+        print(f'error: invalid job name: {job!r}; expected '
+              '[A-Za-z0-9][A-Za-z0-9._-]* with no path separators or ".."',
+              file=sys.stderr)
+        return 2
     plan_src = REPO / 'templates' / 'PLAN.md'
     state_src = REPO / 'templates' / 'STATE.md'
     missing = [p for p in (plan_src, state_src) if not p.is_file()]
@@ -52,8 +69,15 @@ def cmd_init_job(args):
         for p in missing:
             print(f'error: template missing: {p}', file=sys.stderr)
         return 2
-    job_dir = Path(args.target) / 'runs' / args.job
-    job_rel = Path(args.job).as_posix().strip('/')
+    target = Path(args.target)
+    job_dir = target / 'runs' / job
+    runs_root = (target / 'runs').resolve()
+    resolved = job_dir.resolve()
+    if resolved == runs_root or not resolved.is_relative_to(runs_root):
+        print(f'error: invalid job path: {job!r} (escapes runs/)',
+              file=sys.stderr)
+        return 2
+    job_rel = Path(job).as_posix().strip('/')
     for name in ('tickets', 'returns', 'evidence', 'rejected'):
         (job_dir / name).mkdir(parents=True, exist_ok=True)
     _copy_never_overwrite(plan_src, job_dir / 'PLAN.md', f'runs/{job_rel}/PLAN.md')
