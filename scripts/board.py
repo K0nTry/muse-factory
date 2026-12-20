@@ -11,6 +11,7 @@ from itertools import combinations
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import heartbeat
 import store
 
 HEADER = '| WP | Status | Wave | Depends on | Conflicts with | Owner | Attempt | Updated | Note | Ticket |'
@@ -701,25 +702,36 @@ def _predispatch_block(job, wp):
 
 def _supervision_lost_line(job, rows):
     # Lost only when RUNNING work outlives the 30m STATE heartbeat: a stale STATE cannot be trusted to be supervising.
+    # One freshness rule with heartbeat.py: Updated stamp first, mtime fallback.
     if not any(r['status'] == 'RUNNING' for r in rows):
         return None
     state = Path(job) / 'STATE.md'
     if not state.is_file():
         return 'SUPERVISION LOST: RUNNING work with heartbeat older than 30m (STATE missing)'
-    stamp = ''
-    for line in state.read_text(encoding='utf-8', errors='replace').splitlines():
-        stripped = line.strip()
-        if stripped.startswith('Updated:'):
-            stamp = stripped[len('Updated:'):].strip()
-            break
-    dt = parse_time(stamp) if stamp else None
-    if dt is None:
-        dt = datetime.fromtimestamp(state.stat().st_mtime, tz=timezone.utc)
-        stamp = dt.strftime('%Y-%m-%dT%H:%M:%SZ')
-    if (datetime.now(timezone.utc) - dt).total_seconds() > 30 * 60:
+    stamp, age_minutes = heartbeat.state_freshness(state)
+    if age_minutes > 30:
         return (f'SUPERVISION LOST: RUNNING work with heartbeat older than 30m '
                 f'(STATE {stamp})')
     return None
+
+
+F_CODE_RE = re.compile(r'\bF(?:[0-9]|1[0-8])\b')
+
+
+def _fcode_from(text):
+    """First F0-F18 token in text, else F0 (unknown failure)."""
+    m = F_CODE_RE.search(str(text or ''))
+    return m.group(0) if m else 'F0'
+
+
+def _write_failure_card(job, wp, title, detail):
+    """Auto-write the Failure Card under <job>/rejected/ for a failed package."""
+    import failure_card
+    rdir = Path(job) / 'rejected'
+    rdir.mkdir(parents=True, exist_ok=True)
+    card = failure_card.render(title=title, failed=detail,
+                               now=now_iso(), help_text='see evidence/')
+    (rdir / f'{wp}-failure-card.md').write_text(card, encoding='utf-8')
 
 
 def _git_run(repo, *args, timeout=60):
@@ -1053,11 +1065,19 @@ def cmd_accept(args):
             return tamper
         reasons, proof, refs = _accept_proof(job, wp, row, ticket_path, return_path)
         if reasons:
+            fcode = _fcode_from('; '.join(reasons))
             try:
                 store.append(job, {'type': 'rejected', 'wp': wp,
-                                   'reasons': reasons, 'ts': now_iso()})
+                                   'reasons': reasons, 'fcode': fcode,
+                                   'ts': now_iso()})
             except (OSError, TimeoutError) as exc:
                 print(f'warning: cannot record rejected event: {exc}',
+                      file=sys.stderr)
+            try:
+                _write_failure_card(job, wp, f'{wp} rejected',
+                                    f'{fcode}: {"; ".join(reasons)}')
+            except OSError as exc:
+                print(f'warning: cannot write failure card: {exc}',
                       file=sys.stderr)
             print('REJECT')
             for reason in reasons:
@@ -1077,6 +1097,16 @@ def cmd_accept(args):
             f'head exit={proof["head_exit"]}\nRED-GREEN: OK\n'
             f'files: {", ".join(proof["files"])}\naccepted: {now_iso()}\n',
             encoding='utf-8')
+        import evidence_card
+        try:
+            card = evidence_card.render(
+                return_path.read_text(encoding='utf-8', errors='replace'),
+                ticket_path.read_text(encoding='utf-8', errors='replace'))
+            (evidence / f'{wp}-evidence-card.md').write_text(card,
+                                                             encoding='utf-8')
+        except (OSError, ValueError) as exc:
+            print(f'warning: cannot write evidence card: {exc}',
+                  file=sys.stderr)
         row['status'] = 'DONE'
         row['updated'] = now_iso()
         write_board(board_path, rows)
@@ -1252,6 +1282,60 @@ def cmd_init(args):
     for f in flags:
         print(f)
     return 1 if flags else 0
+
+
+def cmd_report(args):
+    """One line per WP from the hash-chained ledger: status, model, attempts,
+    failures (F-codes), duration span and cost. Duration and cost are not
+    measured; the line only claims what the events log proves."""
+    job = Path(args.jobdir)
+    board_path = job / 'BOARD.md'
+    if not board_path.is_file():
+        print(f'error: board missing: {board_path}', file=sys.stderr)
+        return 2
+    tamper = _refuse_tampered_log(job)
+    if tamper:
+        return tamper
+    by_wp = {}
+    for e in _events(job):
+        wp = e.get('wp')
+        if wp:
+            by_wp.setdefault(wp, []).append(e)
+    for r in parse_board(board_path):
+        wp = r['wp']
+        status, model, attempts = 'TODO', '-', 0
+        failures, stamps = [], []
+        for e in by_wp.get(wp, []):
+            t = e.get('type')
+            if t == 'dispatched':
+                status = 'RUNNING'
+                attempts += 1
+                if e.get('model'):
+                    model = str(e['model'])
+            elif t == 'transition':
+                st = str(e.get('status', '')).upper()
+                if st in STATUSES:
+                    status = st
+                if e.get('fcode'):
+                    failures.append(str(e['fcode']))
+            elif t == 'rejected':
+                if e.get('fcode'):
+                    failures.append(str(e['fcode']))
+            elif t == 'accepted':
+                status = 'DONE'
+            if e.get('ts'):
+                stamps.append(str(e['ts']))
+        uniq = []
+        for f in failures:
+            if f not in uniq:
+                uniq.append(f)
+        duration = 'not measured'
+        if len(stamps) >= 2 and stamps[0] != stamps[-1]:
+            duration = f'{stamps[0]}..{stamps[-1]}'
+        print(f'{wp} status={status} model={model} attempts={attempts} '
+              f'failures={",".join(uniq) if uniq else "-"} '
+              f'duration={duration} cost=not measured')
+    return 0
 
 
 def cmd_reconcile(args):
@@ -1650,6 +1734,11 @@ def cmd_transition(args):
             ticket_path = job / 'tickets' / f'{args.wp}.md'
             cur_hash = (hashlib.sha256(ticket_path.read_bytes()).hexdigest()
                         if ticket_path.is_file() else '')
+            model = ''
+            if ticket_path.is_file():
+                from ticket_lint import ticket_fields
+                model = (ticket_fields(ticket_path.read_text(
+                    encoding='utf-8', errors='replace')).get('Model') or '')
             dc = _dispatch_count(job, args.wp)
             ev = {
                 'type': 'dispatched', 'wp': args.wp,
@@ -1657,6 +1746,7 @@ def cmd_transition(args):
                 'base': head_sha or '',
                 'ticket': cur_hash,
                 'owner': row['owner'], 'attempt': dc + 1,
+                'model': model,
                 'ts': now_iso()}
             store.append(job, ev)
             if dc >= 2:
@@ -1664,10 +1754,21 @@ def cmd_transition(args):
                                    'reason': sanitize_cell(args.note or ''),
                                    'ticket': cur_hash, 'ts': now_iso()})
         else:
-            store.append(job, {
-                'type': 'transition', 'wp': args.wp, 'status': target,
-                'owner': row['owner'], 'note': row['note'],
-                'ts': now_iso()})
+            blocked = target in ('BLOCKED', 'STOPPED')
+            ev = {'type': 'transition', 'wp': args.wp, 'status': target,
+                  'owner': row['owner'], 'note': row['note'],
+                  'ts': now_iso()}
+            if blocked:
+                ev['fcode'] = _fcode_from(args.note)
+            store.append(job, ev)
+            if blocked:
+                try:
+                    _write_failure_card(
+                        job, args.wp, f'{args.wp} {target}',
+                        f'{ev["fcode"]}: {str(args.note or "").strip() or "-"}')
+                except OSError as exc:
+                    print(f'warning: cannot write failure card: {exc}',
+                          file=sys.stderr)
         rows2 = parse_board(board_path)
         for rr in rows2:
             ls2 = _log_row_state(job, rr['wp'])
@@ -1721,6 +1822,9 @@ def main(argv=None):
     p.add_argument('--words', required=True)
     p = sub.add_parser('status')
     p.add_argument('jobdir')
+    p = sub.add_parser('report',
+                       help='one status line per WP from the events ledger')
+    p.add_argument('jobdir')
     p = sub.add_parser('transition')
     p.add_argument('jobdir')
     p.add_argument('wp')
@@ -1748,6 +1852,8 @@ def main(argv=None):
         return cmd_approve(args)
     if args.command == 'status':
         return cmd_status(args)
+    if args.command == 'report':
+        return cmd_report(args)
     if args.command == 'accept':
         return cmd_accept(args)
     return cmd_transition(args)
