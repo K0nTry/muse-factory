@@ -161,7 +161,7 @@ The intent card is required before dispatch; the speed and cost limits are writt
 | What was tested | Result |
 |---|---|
 | Local full check, 2026-12-19 | 392 tests passing on Windows, on this tree |
-| CI on Windows, macOS and Ubuntu, Python 3.9 and 3.12.10 | 6/6 green on the final CI commit recorded in the evidence (204 tests then; secret scan clean) |
+| CI on Windows, macOS and Ubuntu, Python 3.9 and 3.12.10 | Matrix runs 5 combos (macOS + 3.9 excluded: no supported runner); only Windows + 3.12.10 is required, the other 4 are report-only. Every job runs the secret scan and pytest; the 204-test count is a recorded local run, not a CI result |
 | Honest success | Small sample: Gate red (exit 1) before the work, green (exit 0) after |
 | Honest failure | Impossible Gate: maximum 2 attempts, then STOP; main branch unchanged |
 | Bad inputs | Rejected |
@@ -177,7 +177,7 @@ The intent card is required before dispatch; the speed and cost limits are writt
 
 ## Quick start
 
-**You need:** Windows, Git, Python 3.9 or newer, T3 Code, and at least one agent app. CI runs Python 3.9 and 3.12.10 on Windows, macOS and Ubuntu.
+**You need:** Windows, Git, Python 3.9 or newer, T3 Code, and at least one agent app. CI runs Python 3.9 and 3.12.10 on Windows and Ubuntu, and 3.12.10 on macOS.
 
 1. Clone with Git. Setup refuses a ZIP copy.
 

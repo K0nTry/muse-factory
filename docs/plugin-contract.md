@@ -2,7 +2,7 @@
 
 **Prototype.** Muse Factory is a working prototype for supervised local use, not a production product.
 
-The manifest `factory.plugin.json` is the contract: it names the plugin, lists the eight entrypoints and the capabilities they provide, and states the boundaries the plugin never crosses. This file describes what a host (Muse, OpenCode, T3 Code) may call and what each script returns.
+The manifest `factory.plugin.json` is the contract: it names the plugin, lists the ten entrypoints and the capabilities they provide, and states the boundaries the plugin never crosses. This file describes what a host (Muse, OpenCode, T3 Code) may call and what each script returns.
 
 ## What a host calls
 
@@ -18,13 +18,15 @@ A host runs a script with Python 3.9+ from this repository folder. Muse Factory 
 | `setup` | `scripts/setup.py` | `python scripts/setup.py [--core]` | 0 pass; 1 problems found. No argparse; `--core` skips the optional skill checks; runs every `tests/test_*.py` |
 | `init_project` | `scripts/init_project.py` | `python scripts/init_project.py {init-project TARGET\|init-job TARGET JOB\|check-project TARGET}` | 0 ok; 1 `check-project` errors; 2 missing template or usage |
 | `failure_card` | `scripts/failure_card.py` | `python scripts/failure_card.py --title T --failed F --now N --help H [--out FILE]` | 0 card printed (and written to `--out` when given); 2 missing, empty, or usage error |
+| `usage_picture` | `scripts/usage_picture.py` | `python scripts/usage_picture.py [--guard]` | No argparse; reads the local Claude and Codex usage caches and prints percentages only. Default: 0 if at least one source read (an unreadable source prints UNKNOWN), else 2. `--guard`: `ALLOW`/`BLOCK`/`UNKNOWN` per window, BLOCK at >=90%; 3 if any BLOCK, else 4 if any UNKNOWN, else 0 |
+| `lifecycle` | `scripts/lifecycle.py` | `python scripts/lifecycle.py [--root DIR] {deps\|install\|update\|rollback\|uninstall}` (`--help` prints argparse usage) | `deps` prints the dependency disclosure, exit 0. `install`/`update` copy `adapter/config.yaml` to `.bak` when it exists, then exit with `setup.py`'s code (2 if `scripts/setup.py` is missing). `rollback` 0 when the backup was restored, 2 when none exists. `uninstall` 0; removes only `adapter/config.yaml` and its `.bak`; `--dry-run` prints targets and deletes nothing. 2 argparse usage error |
 
 Notes that match the scripts:
 
 - `board.py`: `init --plan`, `plan` and `transition ... RUNNING` refuse an unconfirmed or drifted goal with `GOAL GATE:` on stderr and exit 2. `confirm-goal` is run by Muse from the owner's own words; no other agent self-confirms. `reconcile` prints FLAG lines but exits 0 unless `--close-check` fails (exit 1) or supervision is lost (exit 3). `gate.py` has no `--help` parser: any argument it does not treat as `--red-green` is run as a shell command.
 - `failure_card.py`: `--help` is a required field holding the help request text, not argparse's help flag. All four fields must be non-empty. The card is always printed to stdout; `--out FILE` additionally writes the same card to `FILE`. `-h` and bare `--help` are usage errors (exit 2).
 - `return_check.py`: a missing file or unreadable input raises; an `HONEST_FAIL` still requires a well-formed Return.
-- Exit-code convention across the plugin: 0 means the check passed or the command succeeded; 1 means the check ran and found a problem (or a wrapped command failed); 2 means usage, missing input, refusal, or a distinct negative state (`heartbeat` MISSING, `return_check` HONEST_FAIL); 3 is only `board` supervision lost. `gate.py` non-`--red-green` mode propagates the wrapped command's own exit code and reports timeout as 124.
+- Exit-code convention across the plugin: 0 means the check passed or the command succeeded; 1 means the check ran and found a problem (or a wrapped command failed); 2 means usage, missing input, refusal, or a distinct negative state (`heartbeat` MISSING, `return_check` HONEST_FAIL); 3 means `board` supervision lost or a `usage_picture --guard` BLOCK; 4 is a `usage_picture --guard` UNKNOWN. `gate.py` non-`--red-green` mode propagates the wrapped command's own exit code and reports timeout as 124.
 
 ## What the plugin never does
 
