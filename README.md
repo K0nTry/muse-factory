@@ -81,7 +81,7 @@ Everything below is for people who want the exact rules. AI agents should go to 
 
 ## How it works
 
-Muse Factory runs no AI models itself and does not choose them. Your own agent apps do the work, on the models you assign to each station, and Muse Factory's scripts check what they hand back. What exists: roles, tickets, Gates, Returns, Failure Cards, intent cards, and proof checks (predispatch, return, scope, red-green, full-suite and wiring checks), plus a plugin manifest (`factory.plugin.json`) listing the entrypoints a host may call — see [docs/plugin-contract.md](docs/plugin-contract.md). Job files stay local under `runs/<job>/` and never enter the target project's history. Builders never push, merge, rebase, reset, or touch the default branch. Muse confirms the goal from the owner's own words; no other agent confirms it. An unconfirmed or changed goal blocks dispatch.
+Muse Factory runs no AI models itself and does not choose them. Your own agent apps do the work, on the models you assign to each station, and Muse Factory's scripts check what they hand back. What exists: roles, tickets, Gates, Returns, Failure Cards, intent cards, and proof checks (predispatch, return, scope, red-green and full-suite checks), plus a plugin manifest (`factory.plugin.json`) listing the entrypoints a host may call — see [docs/plugin-contract.md](docs/plugin-contract.md). Job files stay local under `runs/<job>/` and never enter the target project's history. Builders never push, merge, rebase, reset, or touch the default branch. Muse confirms the goal from the owner's own words; no other agent confirms it. An unconfirmed or changed goal blocks dispatch.
 
 You bring the goal in your own plain words — nothing else. Muse finds or sets up the target project folder and everything else. The supervisor (Muse) is your front end: it commands the stations and reports in plain words, while the agents work in T3 Code.
 
@@ -144,7 +144,7 @@ Limits are set before any work starts:
 
 When a package runs out of attempts, it stops and the decision goes to Muse first, not to you. Muse fixes it or re-routes it (for example one correction, or a new package under an approved plan); it reaches you only on a very hard gate — a stop that changes direction or cost. Packages that run in parallel need distinct `Gate resource:` names in the plan; without them, pytest and unittest Gates share one resource and run one at a time.
 
-**Tracking:** `scripts/run_ledger.py` appends one record per run (claims, proof, bounces, defects); builders never write it. `python scripts/run_report.py <ledger.jsonl>` prints the repeat-error rate and the owner-caught count, so repeated mistakes stay visible.
+**Tracking:** every board command appends to the job's hash-chained `events.jsonl`; `python scripts/board.py report runs/<job>` prints one line per work package (status, model, attempts, failures, cost — unmeasured cost prints `not measured`), so repeated mistakes stay visible.
 
 ## Three speeds
 
@@ -236,7 +236,7 @@ Full guide: [docs/install.md](docs/install.md).
 |---|---|
 | [AGENTS.md](AGENTS.md) | Rules for every agent; agents start here |
 | [core/roles.md](core/roles.md), [core/flow.md](core/flow.md), [core/rules.md](core/rules.md) | The rulebook: who does what, in what order, under which rules |
-| `scripts/` | The checks: `setup.py`, `init_project.py`, `board.py`, `predispatch.py`, `gate.py`, `ticket_lint.py`, `return_check.py`, `wiring_check.py`, `heartbeat.py`, `secret_scan.py`, `failure_card.py`, `evidence_card.py`, `proof_check.py`, `usage_picture.py`, `supervision_watch.py`, `daily_state.py`, `lifecycle.py`, `run_ledger.py`, `run_report.py` |
+| `scripts/` | The checks: `setup.py`, `init_project.py`, `board.py`, `predispatch.py`, `gate.py`, `ticket_lint.py`, `return_check.py`, `heartbeat.py`, `secret_scan.py`, `failure_card.py`, `evidence_card.py`, `proof_check.py`, `usage_picture.py`, `supervision_watch.py`, `lifecycle.py` |
 | [cost_policy.yaml](cost_policy.yaml) | Dispatch cost and lane policy read by predispatch |
 | [factory.plugin.json](factory.plugin.json), [docs/plugin-contract.md](docs/plugin-contract.md) | Plugin manifest and what a host may call |
 | [TRUST.md](TRUST.md) | What Muse Factory reads, writes, and never does — read before Quick start |
@@ -245,7 +245,7 @@ Full guide: [docs/install.md](docs/install.md).
 | [examples/sample-project/](examples/sample-project/) | A small sample project |
 | [docs/install.md](docs/install.md) | Full install guide |
 | [docs/evidence.md](docs/evidence.md) | Evidence summary |
-| [docs/run-ledger.md](docs/run-ledger.md) | Run ledger, checks, lane readback, thread events and run report |
+| [docs/run-ledger.md](docs/run-ledger.md) | Run ledger: events.jsonl, board report, automatic evidence and Failure Cards |
 
 ## Contributing
 

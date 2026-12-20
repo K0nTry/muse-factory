@@ -32,6 +32,13 @@ the work, and the scripts check what they hand back (`README.md`).
 - `scripts/secret_scan.py` reads tracked text files (from
   `git ls-files`, or paths you pass it) and prints only
   `file:line: TYPE`, never the matched value (`scripts/secret_scan.py`).
+- `scripts/usage_picture.py` reads the local Claude usage cache
+  (`~/.claude.json`) and the local Codex session files
+  (`~/.codex/sessions/`) and prints percentages only — no account ids,
+  tokens or session content (`scripts/usage_picture.py`).
+- `scripts/supervision_watch.py` reads the local OpenCode session database
+  read-only (sqlite opened in `mode=ro`) and prints only per-session state
+  transitions; it never writes to that database (`scripts/supervision_watch.py`).
 - `scripts/gate.py` runs the Gate command you pass it, in a shell, in
   the folder you choose (`scripts/gate.py`). That command is yours:
   Muse Factory does not limit what it can do, so only pass commands you
@@ -58,6 +65,9 @@ the work, and the scripts check what they hand back (`README.md`).
   worktrees (base and head), copies the changed test files from head
   into the base worktree, runs your Gate command in each, then removes
   the worktrees and the temporary folder (`scripts/gate.py`).
+- `scripts/supervision_watch.py` with `--state-file PATH` writes its small
+  JSON state file at PATH (each session's last reported state) so it emits
+  only changes; it writes no other file (`scripts/supervision_watch.py`).
 - `scripts/ticket_lint.py`, `scripts/return_check.py`,
   `scripts/heartbeat.py` and `scripts/secret_scan.py` only print to
   the terminal; they write no files (`scripts/ticket_lint.py`,

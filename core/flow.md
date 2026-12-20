@@ -49,7 +49,7 @@ One thread. Owns tickets and STATE; assigns work directly; verifies
 mechanically; rotates providers; escalates to the supervisor. Never designs and
 never fixes code. State, attempts, goal and plan hashes come only from the
 append-only events log (`events.jsonl`, hash-chained); BOARD.md is a generated
-view and a hand-edited BOARD.md is flagged and rewritten from the log by `reconcile`.
+view and a hand-edited BOARD.md is flagged and rewritten from the log by `reconcile`; `report` prints one line per WP (status, model, attempts, failures, cost — unmeasured cost prints `not measured`).
 - Every job, at any speed (S/M/L), runs all stations (see Supervisor): folder, verbatim intent, confirm-goal, board init --plan, ticket lint, predispatch ALLOW, separate builder lane (Muse never builds itself), gsd=core:<name> proof, readback MATCH, close-check exit 0 before reporting done.
 1. Preflight: clean `git status --porcelain`, recorded HEAD, Python and pytest present.
 2. Job setup in the target: one disposable work branch (default branch
@@ -144,13 +144,14 @@ Orchestrator, mechanical; any failure rejects the package.
 5. The whole test suite exits 0.
 6. Accept: record the package in STATE VERIFIED with evidence paths, copy local
    tool state into the job folder and remove it, update the timestamp, dispatch
-   the next package.
+   the next package. Accept auto-writes an evidence card; a reject, BLOCKED or
+   STOPPED auto-writes a Failure Card with its F-code.
 Done when STATE shows the package accepted with its evidence.
 
 ## Retry and stop
 
 - Reject, not scope: save the diff to the rejected folder, reset the work branch
-  to base, clean untracked files, then retry with another free model (every dispatch counts 1 in the log). F9 (provider limit) and F15 (wrong lane) allow up to 2 attempts, always visible; BLOCKED only when a decision is needed.
+  to base, clean untracked files, then retry with another free model (every dispatch counts 1 in the log). F9 (provider limit) and F15 (wrong lane) allow up to 2 attempts, always visible; BLOCKED only when a decision is needed. A retry of the same ticket with the same model after a failure is refused: predispatch BLOCKs it and the failure routes F0 to Muse.
 - Scope drift or a moved default branch: reset the same way, then stop at once
   and hand to the supervisor. The supervisor decides retry or Change Request.
 - 2 attempts failed: stop to the supervisor (Muse) first — never straight to

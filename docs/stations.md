@@ -102,6 +102,6 @@ Evidence: Delivery-test folder.
 
 Role: Every hardening item exercised and logged.
 Input: Each dispatch and verify.
-Output: Ledger records and a wiring list naming every not-invoked component with its reason.
-Fence: `scripts/run_ledger.py`, `scripts/wiring_check.py`, `scripts/run_report.py` and drills under `runs/<job>/drills/`.
-Evidence: `ledger.jsonl` and `wiring.txt`.
+Output: Append-only `events.jsonl` records and the per-WP report from `python scripts/board.py report`.
+Fence: the hash-chained `events.jsonl` log written by `scripts/board.py`; `board.py report` prints per-WP model/attempts/failures/cost; drills under `runs/<job>/drills/`.
+Evidence: `events.jsonl` and the report output.
