@@ -5,7 +5,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'scripts'))
 import predispatch
-from board import compute_goal_hash
+from board import compute_goal_hash, compute_plan_hash
 from ticket_lint import NON_BUILDER_LANES, canonical_rules
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,20 +109,23 @@ def test_board_transition_requires_intent(tmp_path):
         encoding='utf-8')
     state = tmp_path / 'STATE.md'
     intent = tmp_path / 'INTENT.md'
+
+    # INTENT.md missing -> confirm-goal/goal gate refuses (INTENT required).
     intent.unlink()
+    proc = subprocess.run([sys.executable, str(BOARD), 'confirm-goal', str(tmp_path)],
+                          capture_output=True, text=True, encoding='utf-8')
+    assert proc.returncode == 2
+    assert 'INTENT.md' in (proc.stdout + proc.stderr)
 
     def record_confirmation():
         state.write_text(
-            f'Goal confirmed hash: {compute_goal_hash(tmp_path)}\n'
-            'Goal confirmed at: 2026-01-01T00:00:00Z\n', encoding='utf-8')
+            f'Goal confirmed hash: goal={compute_goal_hash(tmp_path)} plan={compute_plan_hash(tmp_path)}\n'
+            'Goal confirmed at: 2026-01-01T00:00:00Z declared by muse\n'
+            'Goal confirmed by: muse\n', encoding='utf-8')
 
     def transition():
         command = [sys.executable, str(BOARD), 'transition', str(tmp_path), 'WP-001', 'RUNNING']
         return subprocess.run(command, capture_output=True, text=True, encoding='utf-8')
-
-    record_confirmation()
-    proc = transition()
-    assert proc.returncode == 3 and 'PREDISPATCH BLOCK: missing INTENT.md' in proc.stderr
 
     template = (ROOT / 'templates' / 'intent.md').read_text(encoding='utf-8')
     intent.write_text(template, encoding='utf-8')
@@ -133,7 +136,7 @@ def test_board_transition_requires_intent(tmp_path):
 
     _intent(tmp_path)
     proc = transition()
-    assert proc.returncode == 2 and 'goal hash mismatch' in proc.stderr
+    assert proc.returncode == 2 and ('goal hash mismatch' in proc.stderr.lower() or 'drift' in proc.stderr.lower())
 
     record_confirmation()
     proc = transition()
@@ -190,7 +193,10 @@ def test_second_concurrent_paid_block(tmp_path):
 def test_attempt_cap_block(tmp_path):
     job = tmp_path / 'job'
     _ticket(job, 'WP-001')
-    _board(job, [('WP-001', 'TODO', 2)])
+    _board(job, [('WP-001', 'TODO', 0)])
+    import store
+    for i in range(2):
+        store.append(job, {'type': 'dispatched', 'wp': 'WP-001', 'n': i})
     decision, reasons, _f = predispatch.check(job, 'WP-001', guard_fn=lambda: 0)
     assert decision == 'BLOCK'
     assert any('attempt cap' in r for r in reasons)

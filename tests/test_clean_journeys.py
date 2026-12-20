@@ -179,6 +179,10 @@ def test_j1_happy_owner_confirmed(tmp_path):
     (job / 'GOAL-REQUEST.md').write_text(GOAL_REQUEST, encoding='utf-8')
     plan = job / 'PLAN.md'
     plan.write_text(_plan_text(), encoding='utf-8')
+    headings = (ROOT / 'templates' / 'intent.md').read_text(encoding='utf-8').splitlines()
+    (job / 'INTENT.md').write_text(
+        '\n'.join(f'{line}\n\nAgreed details.\n' for line in headings
+                  if line.startswith('## ')), encoding='utf-8')
 
     proc = _run('board.py', 'confirm-goal', job)
     assert proc.returncode == 0, _out(proc)

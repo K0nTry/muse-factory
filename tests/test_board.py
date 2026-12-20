@@ -332,16 +332,15 @@ def test_transition_owner_rotation_and_reject_attempt(tmp_path):
     job = tmp_path / 'job'
     _ticket(job, 'WP-001')
     _init(job)
-    assert _run('transition', job, 'WP-001', 'RUNNING', '--owner', 'lane-a',
-                '--attempt', '1').returncode == 0
+    assert _run('transition', job, 'WP-001', 'RUNNING', '--owner', 'lane-a').returncode == 0
     proc = _run('transition', job, 'WP-001', 'RUNNING', '--owner', 'lane-b')
     assert proc.returncode == 0, proc.stderr
     row = _rows(job)['WP-001']
-    assert row[1] == 'RUNNING' and row[5] == 'lane-b' and row[6] == '1'  # attempt kept
+    assert row[1] == 'RUNNING' and row[5] == 'lane-b' and row[6] == '1'  # 1 dispatch, owner rotated
     assert _run('transition', job, 'WP-001', 'VERIFY').returncode == 0
     assert _run('transition', job, 'WP-001', 'TODO').returncode == 0
     row = _rows(job)['WP-001']
-    assert row[1] == 'TODO' and row[6] == '2'  # rejected VERIFY auto-increments
+    assert row[1] == 'TODO' and row[6] == '1'  # dispatch-counted: 1 dispatch so far
 
 
 def test_cycle_flagged_on_init(tmp_path):
@@ -402,7 +401,11 @@ def test_plan_blocked_attempt_cap_and_verify_capacity(tmp_path):
     _ticket(job, 'WP-004', may=('src/d.py',), gate='python gate4.py')
     _init(job)
     assert _run('transition', job, 'WP-001', 'BLOCKED').returncode == 0
-    assert _run('transition', job, 'WP-002', 'TODO', '--attempt', '2').returncode == 0
+    # dispatch-counted attempts: 2 real dispatches => cap reached
+    assert _run('transition', job, 'WP-002', 'RUNNING').returncode == 0
+    assert _run('transition', job, 'WP-002', 'TODO').returncode == 0
+    assert _run('transition', job, 'WP-002', 'RUNNING').returncode == 0
+    assert _run('transition', job, 'WP-002', 'TODO').returncode == 0
     assert _run('transition', job, 'WP-004', 'RUNNING').returncode == 0
     assert _run('transition', job, 'WP-004', 'VERIFY').returncode == 0
     proc = _run('plan', job, '--slots', '3', '--separate-worktrees',
@@ -539,7 +542,10 @@ def test_split_pending_flag_only_when_deps_done(tmp_path):
     assert _rows(job)['WP-002'][9] == 'MISSING'
     # The dependency must be DONE (accept-only world: a VERIFIED line no
     # longer closes it); a DONE row is what split-pending waits on.
-    _set_cell(job, 'WP-001', 1, 'DONE')
+    # Phase 2: state comes from the log, so record an accepted event.
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import store as _store
+    _store.append(job, {'type': 'accepted', 'wp': 'WP-001', 'ts': '2026-01-01T00:00:00Z'})
     proc = _run('reconcile', job)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'FLAG WP-002: split-pending: missing ticket (Ticket MISSING)' in proc.stdout
@@ -576,7 +582,7 @@ def test_close_check_partial_then_done_then_extra(tmp_path):
     base = _git(repo, 'rev-parse', 'HEAD')
     _git(repo, 'checkout', '-q', '-b', 'work/wp-001')
     proc = _run('transition', job, 'WP-001', 'RUNNING', '--owner', 'b1',
-                '--attempt', '1', cwd=repo)
+                cwd=repo)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     (repo / 'src').mkdir()
     (repo / 'src' / 'a.py').write_text('VALUE = 2\n', encoding='utf-8')
@@ -683,8 +689,14 @@ def test_amendment_done_never_rewritten(tmp_path):
     assert _run('transition', job, 'WP-001', 'VERIFY').returncode == 0
     # DONE is no longer a manual transition (bypass B2); what the test proves
     # is that an already-DONE row survives a ticket amendment untouched.
-    _set_cell(job, 'WP-001', 1, 'DONE')
+    # Phase 2: state comes from the log, so record an accepted event.
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    import store as _store
+    _store.append(job, {'type': 'accepted', 'wp': 'WP-001', 'ts': '2026-01-01T00:00:00Z'})
+    proc = _run('reconcile', job)  # refresh board view from log
+    assert proc.returncode == 0, proc.stdout + proc.stderr
     before = _rows(job)['WP-001']
+    assert before[1] == 'DONE'
     _ticket(job, 'WP-001', deps='WP-002', may=('src/other.py',), gate='python gate1.py',
             checks=['C-01'], plan_rev='r1')
     proc = _run('reconcile', job)
@@ -768,14 +780,17 @@ def test_confirm_goal_happy_hash_and_drift_on_request_plan_and_intent(tmp_path):
     _init(job)
     proc = _run('confirm-goal', job)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    expected = hashlib.sha256(
+    expected_goal = hashlib.sha256(
         (job / 'GOAL-REQUEST.md').read_bytes() + b'\n'
         + '\n'.join(_GOAL_LINES).encode('utf-8') + b'\n'
         + (job / 'INTENT.md').read_bytes()).hexdigest()
-    assert proc.stdout.strip() == f'GOAL CONFIRMED {expected[:12]}'
+    expected_plan = hashlib.sha256((job / 'PLAN.md').read_bytes()).hexdigest()
+    assert proc.stdout.strip() == f'GOAL CONFIRMED goal={expected_goal[:12]} plan={expected_plan[:12]}'
     state = (job / 'STATE.md').read_text(encoding='utf-8')
-    assert f'Goal confirmed hash: {expected}' in state
+    assert f'goal={expected_goal}' in state
+    assert f'plan={expected_plan}' in state
     assert 'Goal confirmed at: ' in state
+    assert 'declared by muse' in state
     req = job / 'GOAL-REQUEST.md'
     req.write_text(req.read_text(encoding='utf-8') + 'drift\n', encoding='utf-8')
     proc = _run('plan', job, '--slots', '1')
@@ -803,10 +818,11 @@ def test_confirm_goal_twice_single_by_line_and_drift_refused(tmp_path):
     job = tmp_path / 'job'
     _ticket(job, 'WP-001')
     _init(job)
-    expected = hashlib.sha256(
+    expected_goal = hashlib.sha256(
         (job / 'GOAL-REQUEST.md').read_bytes() + b'\n'
         + '\n'.join(_GOAL_LINES).encode('utf-8') + b'\n'
         + (job / 'INTENT.md').read_bytes()).hexdigest()
+    expected_plan = hashlib.sha256((job / 'PLAN.md').read_bytes()).hexdigest()
     for _ in range(2):
         proc = _run('confirm-goal', job)
         assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -814,7 +830,8 @@ def test_confirm_goal_twice_single_by_line_and_drift_refused(tmp_path):
     by_lines = [l for l in state.splitlines()
                 if l.strip().startswith('Goal confirmed by:')]
     assert by_lines == ['Goal confirmed by: muse']
-    assert f'Goal confirmed hash: {expected}' in state
+    assert f'goal={expected_goal}' in state
+    assert f'plan={expected_plan}' in state
     assert 'Goal confirmed at: ' in state
     req = job / 'GOAL-REQUEST.md'
     req.write_text(req.read_text(encoding='utf-8') + 'drift\n', encoding='utf-8')
