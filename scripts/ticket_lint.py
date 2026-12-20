@@ -17,7 +17,7 @@ NON_BUILDER_LANES = ('text', 'ticket', 'delivery-test')
 def ticket_fields(text):
     fields = {}
     for key in ('Harness', 'Lane', 'Model', 'Effort', 'Paid', 'Approval', 'Difficulty'):
-        m = re.search(rf'^{key}:[ \t]*(.+?)[ \t]*$', text, re.M)
+        m = re.search(rf'^[ \t]*{re.escape(key)}[ \t]*:[ \t]*(.+?)[ \t]*$', text, re.I | re.M)
         fields[key] = m.group(1).strip() if m else None
     return fields
 
@@ -77,9 +77,9 @@ def dispatch_field_errors(text, require_approval=True):
         if not f[key] or f[key].startswith('<'):
             errors.append(f'missing {key}')
     for key in f:
-        if len(re.findall(rf'^{key}:', text, re.M)) > 1:
+        if len(re.findall(rf'^[ \t]*{re.escape(key)}[ \t]*:', text, re.I | re.M)) > 1:
             errors.append(f'duplicate {key}')
-    if re.search(r'^Difficulty:', text, re.M):
+    if re.search(r'^[ \t]*Difficulty[ \t]*:', text, re.I | re.M):
         difficulty = f['Difficulty'] or ''
         if difficulty.upper() not in ('S', 'M', 'L'):
             errors.append(f"invalid Difficulty: {difficulty or '(empty)'}")

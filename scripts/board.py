@@ -56,11 +56,52 @@ def norm_read(s):
     return re.sub(r'\s+', ' ', s).strip().strip('`"\'').strip()
 
 
+def _is_abs_lock(p):
+    s = str(p).strip().strip('`"\'').replace('\\', '/')
+    return bool(re.match(r'^[A-Za-z]:', s)) or s.startswith('/')
+
+
+def _lock_base(p):
+    """Normalized lock path for overlap: casefold, lexical . / .. resolution,
+    glob segment truncates to its directory. Returns (base, escaped, absolute)."""
+    raw = str(p).strip().strip('`"\'').replace('\\', '/')
+    absolute = _is_abs_lock(raw)
+    s = re.sub(r'^[A-Za-z]:', '', raw)
+    s = s.lstrip('/')
+    parts = []
+    escaped = False
+    for part in s.split('/'):
+        if not part or part == '.':
+            continue
+        if any(ch in part for ch in '*?['):
+            break
+        if part == '..':
+            if parts:
+                parts.pop()
+            else:
+                escaped = True
+            continue
+        parts.append(part.casefold())
+    base = '/'.join(parts)
+    return base, escaped, absolute
+
+
+def path_lock_error(p):
+    _base, escaped, absolute = _lock_base(p)
+    if absolute:
+        return f'absolute path lock: {p}'
+    if escaped:
+        return f'escaping path lock: {p}'
+    return None
+
+
 def overlaps(a, b):
-    a, b = norm_path(a), norm_path(b)
-    if not a or not b:
-        return False
-    return a == b or a.startswith(b + '/') or b.startswith(a + '/')
+    a_base, _ae, _aa = _lock_base(a)
+    b_base, _be, _ba = _lock_base(b)
+    if not a_base or not b_base:
+        # empty/glob-at-root: treat as overlapping anything only when same emptiness
+        return (not a_base and not b_base)
+    return a_base == b_base or a_base.startswith(b_base + '/') or b_base.startswith(a_base + '/')
 
 
 def collapse_ws(s):
@@ -364,6 +405,10 @@ def plan_lint(plan, frozen=()):
     for wp in sorted(wps):
         if not wps[wp]['may']:
             flags.append(f'FLAG {wp}: missing May touch')
+        for pth in wps[wp]['may']:
+            err = path_lock_error(pth)
+            if err:
+                flags.append(f'FLAG {wp}: {err}')
         if not wps[wp]['gate'].strip('`"\' '):
             flags.append(f'FLAG {wp}: missing Gate')
         if not wps[wp].get('goal'):
@@ -1087,6 +1132,38 @@ def cmd_confirm_goal(args):
     return 0
 
 
+def cmd_approve(args):
+    job = Path(args.jobdir)
+    wp = args.wp
+    model = args.model
+    scope = args.scope
+    words = args.words
+    if not model or not str(model).strip():
+        print('error: --model required', file=sys.stderr)
+        return 2
+    if not words or not str(words).strip():
+        print('error: --words required', file=sys.stderr)
+        return 2
+    ticket_path = job / 'tickets' / f'{wp}.md'
+    if not ticket_path.is_file():
+        print(f'error: ticket missing: {ticket_path}', file=sys.stderr)
+        return 2
+    ticket_hash = hashlib.sha256(ticket_path.read_bytes()).hexdigest()
+    ev = {
+        'type': 'approve',
+        'wp': wp,
+        'model': model,
+        'scope': scope if scope is not None else wp,
+        'words': words,
+        'ticket': ticket_hash,
+        'ts': now_iso(),
+    }
+    with store.lock(job):
+        store.append(job, ev)
+    print(f'APPROVED {wp} model={model} scope={ev["scope"]}')
+    return 0
+
+
 def cmd_status(args):
     job = Path(args.jobdir)
     board_path = job / 'BOARD.md'
@@ -1099,6 +1176,14 @@ def cmd_status(args):
     rows = _rows_for_decision(job, board_path)
     for r in rows:
         print(format_row(r))
+    try:
+        for ev in store.read_events(job):
+            if ev.get('type') == 'approve':
+                print(
+                    f"APPROVE {ev.get('wp','-')} model={ev.get('model','-')} "
+                    f"scope={ev.get('scope','-')} words={ev.get('words','-')}")
+    except ValueError:
+        pass
     lost = _supervision_lost_line(job, rows)
     if lost:
         print(lost)
@@ -1323,6 +1408,79 @@ def wave_sort(r):
         return 10 ** 9
 
 
+def _plan_reserved(rows, tickets, plan):
+    reserved = {}
+    for r in rows:
+        if r['status'] not in ('RUNNING', 'VERIFY'):
+            continue
+        if r['wp'] in tickets:
+            t = tickets[r['wp']]
+            reserved[r['wp']] = (list(t['may']), t['resource'])
+        elif plan and r['wp'] in plan['wps']:
+            p = plan['wps'][r['wp']]
+            reserved[r['wp']] = (list(p['may']), p['resource'])
+    return reserved
+
+
+def _eligibility_reason(job, wp, by_wp, plan, tickets, reserved, *, check_branch=False):
+    row = by_wp[wp]
+    if plan and wp in plan['wps']:
+        deps = list(plan['wps'][wp]['depends'])
+    elif wp in tickets:
+        deps = list(tickets[wp]['depends'])
+    else:
+        deps = list(row['depends'])
+    if plan:
+        unresolved = next((d for d in deps if d not in by_wp), None)
+    else:
+        unresolved = next((d for d in deps if d not in by_wp or d not in tickets), None)
+    if unresolved is None and row['wave'] == '-':
+        unresolved = next(
+            (d for d in deps
+             if d in by_wp and (by_wp[d]['wave'] == '-' or by_wp[d]['status'] != 'DONE')),
+            deps[0] if deps else '-')
+    if unresolved is not None:
+        return f'unresolved dependency {unresolved}'
+    waiting = next(((d, by_wp[d]['status']) for d in deps
+                    if d in by_wp and by_wp[d]['status'] != 'DONE'), None)
+    if waiting:
+        return f'waiting dependency {waiting[0]} ({waiting[1]})'
+    state = ticket_state(wp, tickets, plan)
+    if state != 'LINTED':
+        return f'split-pending (Ticket {state})'
+    if row['attempt'] >= 2:
+        return f"attempt cap reached ({row['attempt']}/2)"
+    t = tickets.get(wp)
+    if t is None:
+        return f'split-pending (Ticket {state})'
+    for pth in t['may']:
+        err = path_lock_error(pth)
+        if err:
+            return f'lock conflict with {wp} (may-touch): {err}'
+    may_owner = next((o for o in sorted(reserved)
+                      if any(overlaps(p, q) for p in t['may'] for q in reserved[o][0])),
+                     None)
+    if may_owner:
+        return f'lock conflict with {may_owner} (may-touch)'
+    gate_owner = None
+    if t['resource']:
+        gate_owner = next((o for o in sorted(reserved)
+                           if reserved[o][1] and reserved[o][1] == t['resource']), None)
+    if gate_owner:
+        return f'lock conflict with {gate_owner} (gate-resource: {t["resource"]})'
+    if check_branch:
+        _toplevel, branch, _head = _git_cwd_info()
+        if branch:
+            active = {r['wp'] for r in by_wp.values() if r['status'] in ('RUNNING', 'VERIFY')}
+            for ev in _events(job):
+                if ev.get('type') != 'dispatched' or ev.get('wp') == wp:
+                    continue
+                ow = ev.get('wp')
+                if ow in active and ev.get('branch') and ev.get('branch') == branch:
+                    return f'lock conflict with {ow} (branch)'
+    return None
+
+
 def cmd_plan(args):
     job = Path(args.jobdir)
     board_path = job / 'BOARD.md'
@@ -1347,16 +1505,7 @@ def cmd_plan(args):
     verify_full = args.verify_slots is not None and verify_count >= args.verify_slots
     if verify_full:
         new_allowed = 0
-    reserved = {}
-    for r in rows:
-        if r['status'] not in ('RUNNING', 'VERIFY'):
-            continue
-        if r['wp'] in tickets:
-            t = tickets[r['wp']]
-            reserved[r['wp']] = (list(t['may']), t['resource'])
-        elif plan and r['wp'] in plan['wps']:
-            p = plan['wps'][r['wp']]
-            reserved[r['wp']] = (list(p['may']), p['resource'])
+    reserved = _plan_reserved(rows, tickets, plan)
     wait, eligible = [], []
     for r in rows:
         wp = r['wp']
@@ -1365,55 +1514,20 @@ def cmd_plan(args):
             continue
         if r['status'] != 'TODO':
             continue
-        if plan and wp in plan['wps']:
-            deps = list(plan['wps'][wp]['depends'])
-        elif wp in tickets:
-            deps = list(tickets[wp]['depends'])
-        else:
-            deps = list(r['depends'])
-        if plan:
-            unresolved = next((d for d in deps if d not in by_wp), None)
-        else:
-            unresolved = next((d for d in deps if d not in by_wp or d not in tickets), None)
-        if unresolved is None and r['wave'] == '-':
-            unresolved = next(
-                (d for d in deps
-                 if d in by_wp and (by_wp[d]['wave'] == '-' or by_wp[d]['status'] != 'DONE')),
-                deps[0] if deps else '-')
-        if unresolved is not None:
-            wait.append((wave_sort(r), wp, f'unresolved dependency {unresolved}'))
-            continue
-        waiting = next(((d, by_wp[d]['status']) for d in deps
-                        if d in by_wp and by_wp[d]['status'] != 'DONE'), None)
-        if waiting:
-            wait.append((wave_sort(r), wp,
-                         f'waiting dependency {waiting[0]} ({waiting[1]})'))
-            continue
-        state = ticket_state(wp, tickets, plan)
-        if state != 'LINTED':
-            wait.append((wave_sort(r), wp, f'split-pending (Ticket {state})'))
-            continue
-        if r['attempt'] >= 2:
-            wait.append((wave_sort(r), wp, f"attempt cap reached ({r['attempt']}/2)"))
+        reason = _eligibility_reason(job, wp, by_wp, plan, tickets, reserved,
+                                     check_branch=False)
+        if reason:
+            wait.append((wave_sort(r), wp, reason))
             continue
         eligible.append(r)
     eligible.sort(key=lambda r: (wave_sort(r), r['wp']))
     dispatch, selected = [], 0
     for r in eligible:
-        wp, t = r['wp'], tickets[r['wp']]
-        may_owner = next((o for o in sorted(reserved)
-                          if any(overlaps(p, q) for p in t['may'] for q in reserved[o][0])),
-                         None)
-        if may_owner:
-            wait.append((wave_sort(r), wp, f'lock conflict with {may_owner} (may-touch)'))
-            continue
-        gate_owner = None
-        if t['resource']:
-            gate_owner = next((o for o in sorted(reserved)
-                               if reserved[o][1] and reserved[o][1] == t['resource']), None)
-        if gate_owner:
-            wait.append((wave_sort(r), wp,
-                         f'lock conflict with {gate_owner} (gate-resource: {t["resource"]})'))
+        wp = r['wp']
+        reason = _eligibility_reason(job, wp, by_wp, plan, tickets, reserved,
+                                     check_branch=False)
+        if reason:
+            wait.append((wave_sort(r), wp, reason))
             continue
         if verify_full:
             wait.append((wave_sort(r), wp, 'verify capacity full'))
@@ -1421,6 +1535,7 @@ def cmd_plan(args):
         if selected >= new_allowed:
             wait.append((wave_sort(r), wp, 'no free slot'))
             continue
+        t = tickets[wp]
         dispatch.append(r)
         selected += 1
         reserved[wp] = (list(t['may']), t['resource'])
@@ -1478,6 +1593,15 @@ def cmd_transition(args):
     if target == 'RUNNING' and _refuse_goal(job):
         return 2
     if target == 'RUNNING' and current != 'RUNNING':
+        rows_all = _rows_for_decision(job, board_path)
+        by_wp_all = {r['wp']: r for r in rows_all}
+        plan = load_plan(job)
+        tickets, _ = parse_tickets(job)
+        reserved = _plan_reserved(rows_all, tickets, plan)
+        reason = _eligibility_reason(job, args.wp, by_wp_all, plan, tickets, reserved, check_branch=True)
+        if reason and not reason.startswith('attempt cap reached '):
+            print(f'error: {reason}', file=sys.stderr)
+            return 1
         dc = _dispatch_count(job, args.wp)
         if dc >= 2:
             note = str(args.note or '')
@@ -1588,6 +1712,13 @@ def main(argv=None):
                        help="Muse records goal confirmation from the owner's verbatim words")
     p.add_argument('jobdir')
     p.add_argument('--by', default=None)
+    p = sub.add_parser('approve',
+                       help='record paid-model approval (model, scope, owner words)')
+    p.add_argument('jobdir')
+    p.add_argument('wp')
+    p.add_argument('--model', required=True)
+    p.add_argument('--scope', default=None)
+    p.add_argument('--words', required=True)
     p = sub.add_parser('status')
     p.add_argument('jobdir')
     p = sub.add_parser('transition')
@@ -1613,6 +1744,8 @@ def main(argv=None):
         return cmd_plan(args)
     if args.command == 'confirm-goal':
         return cmd_confirm_goal(args)
+    if args.command == 'approve':
+        return cmd_approve(args)
     if args.command == 'status':
         return cmd_status(args)
     if args.command == 'accept':

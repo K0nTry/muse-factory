@@ -43,7 +43,7 @@ def load_policy(path=None):
             continue
         key, raw = m.groups()
         if isinstance(DEFAULTS.get(key), list):
-            if not re.fullmatch(r'\[\s*(?:[\w./-]+\s*(?:,\s*[\w./-]+\s*)*)?\]', raw):
+            if not re.fullmatch(r'\[\s*(?:[\w./:\-]+\s*(?:,\s*[\w./:\-]+\s*)*)?\]', raw):
                 raise ValueError(f'{key} must be an inline list of names')
             value = [name.strip().lower() for name in raw[1:-1].split(',') if name.strip()]
         elif raw == 'true':
@@ -106,10 +106,9 @@ def _active_ticket_fields(jobdir, rows, exclude_wp):
 def _is_paid(model, free_models=()):
     if not model:
         return False
-    name = model.lower()
-    if name in {str(m).strip().lower() for m in (free_models or ())}:
-        return False
-    return not name.endswith(('-free', ':free'))
+    name = str(model).strip().lower()
+    free = {str(m).strip().lower() for m in (free_models or ())}
+    return name not in free
 
 
 def _run_guard():
@@ -197,6 +196,33 @@ def check(jobdir, wp, policy=None, guard_fn=None):
     declared_paid = (fields['Paid'] or '').lower()
     if fields['Model'] and declared_paid in ('yes', 'no') and paid != (declared_paid == 'yes'):
         reasons.append(f'Paid={declared_paid} disagrees with {"paid" if paid else "free"} Model')
+    if paid:
+        approved = False
+        evs = None
+        try:
+            evs = store.read_events(jobdir)
+        except ValueError:
+            if 'events log broken' not in reasons:
+                reasons.append('events log broken')
+        if evs is not None:
+            tmodel = str(fields.get('Model') or '').strip().lower()
+            for ev in evs:
+                if ev.get('type') != 'approve' or ev.get('wp') != wp:
+                    continue
+                if str(ev.get('model') or '').strip().lower() != tmodel:
+                    continue
+                words = ev.get('words') or ev.get('owner_words') or ev.get('reason') or ''
+                if not str(words).strip():
+                    continue
+                scope = ev.get('scope')
+                if scope is not None and str(scope).strip() != '':
+                    scopes = {s.strip() for s in re.split(r'[,\s]+', str(scope)) if s.strip()}
+                    if wp not in scopes:
+                        continue
+                approved = True
+                break
+        if not approved:
+            reasons.append('missing approval event for paid model')
     # A paid model's false free declaration still goes through the usage guard.
     if paid and (not field_errors or declared_paid == 'no'):
         running = sum(_is_paid(active['Model'], free_models)

@@ -1,10 +1,11 @@
-import subprocess, sys
+import hashlib, subprocess, sys
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / 'scripts'))
 import predispatch
+import store
 from board import compute_goal_hash, compute_plan_hash
 from ticket_lint import NON_BUILDER_LANES, canonical_rules
 
@@ -47,6 +48,16 @@ def _guard(code, calls):
         calls.append(code)
         return code
     return fn
+
+
+def _approve(job, wp, model='gpt-6.2-sol', scope=None, words='owner approved'):
+    ticket = job / 'tickets' / f'{wp}.md'
+    th = hashlib.sha256(ticket.read_bytes()).hexdigest() if ticket.exists() else ''
+    store.append(job, {
+        'type': 'approve', 'wp': wp, 'model': model,
+        'scope': scope if scope is not None else wp,
+        'words': words, 'ticket': th, 'ts': '2026-01-01T00:00:00Z',
+    })
 
 
 def test_free_allow_without_usage_call(tmp_path):
@@ -101,17 +112,31 @@ def test_unfilled_intent_blocks(tmp_path, headings_only):
 
 
 def test_board_transition_requires_intent(tmp_path):
-    _ticket(tmp_path, 'WP-001', difficulty='M')
+    (tmp_path / 'tickets').mkdir(parents=True)
+    plan_text = (
+        'Plan rev: r1\nGoal milestone: M1\nDesign anchors: docs/arch.md\n'
+        'Goal: ship the feature\nDone means: tests pass\nNot-count example: draft only\n'
+        'Frozen: none\nAllowed paths: src/, docs/\n\n'
+        '### WP-001: t\nMilestone: M1\nGoal: goal text\nDifficulty: S\nDepends on: none\n'
+        'May touch:\n- src/a.py\nTasks:\n1. do it\nGate: python -m pytest -q\n'
+        'Checks:\nC-01: check text\n')
+    (tmp_path / 'PLAN.md').write_text(plan_text, encoding='utf-8')
+    rules = canonical_rules('builder')
+    (tmp_path / 'tickets' / 'WP-001.md').write_text(
+        '# WP-001: t\nGoal: goal text\nMilestone: M1\nPlan rev: r1\nDifficulty: S\n'
+        'Harness: opencode\nLane: builder\nModel: opencode/muse-ember-1.1-free\n'
+        'Effort: max\nPaid: no\nApproval: not-required\nDepends on: none\n'
+        'May touch:\n- src/a.py\nContext: do the task.\nTasks:\n1. do it\n'
+        'Checks:\n- C-01: check text\nGate: python -m pytest -q\n'
+        'Return: write returns/WP-001.md (do not commit it) and stop.\n'
+        + rules + '\n', encoding='utf-8')
     _board(tmp_path, [('WP-001', 'TODO', 0)])
     (tmp_path / 'GOAL-REQUEST.md').write_text('Ship the feature.\n', encoding='utf-8')
-    (tmp_path / 'PLAN.md').write_text(
-        'Goal: ship the feature\nDone means: tests pass\nNot-count example: draft only\n',
-        encoding='utf-8')
     state = tmp_path / 'STATE.md'
     intent = tmp_path / 'INTENT.md'
 
     # INTENT.md missing -> confirm-goal/goal gate refuses (INTENT required).
-    intent.unlink()
+    intent.unlink(missing_ok=True)
     proc = subprocess.run([sys.executable, str(BOARD), 'confirm-goal', str(tmp_path)],
                           capture_output=True, text=True, encoding='utf-8')
     assert proc.returncode == 2
@@ -172,6 +197,7 @@ def test_paid_usage_block_and_unknown_block(tmp_path):
     job = tmp_path / 'job'
     _ticket(job, 'WP-001', paid='yes', approval='approved')
     _board(job, [('WP-001', 'TODO', 0)])
+    _approve(job, 'WP-001', model='gpt-6.2-sol')
     decision, reasons, _f = predispatch.check(job, 'WP-001', guard_fn=lambda: 3)
     assert decision == 'BLOCK' and 'usage guard BLOCK' in reasons
     decision, reasons, _f = predispatch.check(job, 'WP-001', guard_fn=lambda: 4)
@@ -185,6 +211,7 @@ def test_second_concurrent_paid_block(tmp_path):
     _ticket(job, 'WP-001', paid='yes', approval='approved')
     _ticket(job, 'WP-002', paid='yes', approval='approved')
     _board(job, [('WP-001', 'RUNNING', 0), ('WP-002', 'TODO', 0)])
+    _approve(job, 'WP-002', model='gpt-6.2-sol')
     decision, reasons, _f = predispatch.check(job, 'WP-002', guard_fn=lambda: 0)
     assert decision == 'BLOCK'
     assert any('max_concurrent_paid' in r for r in reasons)
@@ -275,6 +302,7 @@ def test_paid_sol_medium_with_wave2_owner_approval(tmp_path):
     _ticket(tmp_path, 'WP-001', harness='codex', lane='U1', model='gpt-6.2-sol',
             effort='medium', paid='yes', approval='owner-approved-2026-12-18-sol-medium-wave2')
     _board(tmp_path, [('WP-001', 'TODO', 0)])
+    _approve(tmp_path, 'WP-001', model='gpt-6.2-sol')
     calls = []
     decision, reasons, _ = predispatch.check(
         tmp_path, 'WP-001', guard_fn=_guard(0, calls))
@@ -373,10 +401,15 @@ def test_dispatch_uses_model_and_harness_lists_from_policy(tmp_path):
     _ticket(tmp_path, 'WP-001', model='vendor/custom-v1:free')
     _ticket(tmp_path, 'WP-002', model='vendor/custom-v2-free', harness='local-agent')
     _board(tmp_path, [('WP-001', 'RUNNING', 0), ('WP-002', 'TODO', 0)])
+    policy_free = tmp_path / 'policy_free.yaml'
+    policy_free.write_text('free_models: [vendor/custom-v1:free, vendor/custom-v2-free]\n',
+                           encoding='utf-8')
     policy_path = tmp_path / 'policy.yaml'
     policy_path.write_text('single_lane_models: [custom]\n'
-                           'forbidden_builder_harnesses: [local]\n', encoding='utf-8')
-    assert predispatch.check(tmp_path, 'WP-002')[:2] == ('ALLOW', [])
+                           'forbidden_builder_harnesses: [local]\n'
+                           'free_models: [vendor/custom-v1:free, vendor/custom-v2-free]\n',
+                           encoding='utf-8')
+    assert predispatch.check(tmp_path, 'WP-002', policy=policy_free)[:2] == ('ALLOW', [])
     decision, reasons, _ = predispatch.check(tmp_path, 'WP-002', policy=policy_path)
     assert decision == 'BLOCK'
     assert reasons == ['builder harness local-agent is not allowed',
@@ -400,7 +433,7 @@ def test_missing_dispatch_field_blocks(tmp_path, missing):
     ({'paid': 'yes', 'approval': 'not_required_with_reason: waived'}, 'Paid=yes without Approval'),
     ({'paid': 'yes', 'approval': 'approved', 'model': 'opencode/muse-ember-1.1-free'},
      'Paid=yes disagrees with free Model'),
-    ({'paid': 'yes', 'approval': 'approved', 'model': 'openrouter/model:FREE'},
+    ({'paid': 'yes', 'approval': 'approved', 'model': 'openrouter/qwen/qwen3-coder:free'},
      'Paid=yes disagrees with free Model'),
 ])
 def test_inconsistent_dispatch_field_blocks(tmp_path, overrides, reason):
@@ -436,6 +469,7 @@ def test_mislabeled_active_paid_model_counts_toward_limit(tmp_path):
     _ticket(tmp_path, 'WP-001', model='gpt-6.2-sol', paid='no')
     _ticket(tmp_path, 'WP-002', paid='yes', approval='approved')
     _board(tmp_path, [('WP-001', 'RUNNING', 0), ('WP-002', 'TODO', 0)])
+    _approve(tmp_path, 'WP-002', model='gpt-6.2-sol')
     decision, reasons, _ = predispatch.check(tmp_path, 'WP-002', guard_fn=lambda: 0)
     assert (decision, reasons) == ('BLOCK', ['max_concurrent_paid reached (1/1)'])
 
