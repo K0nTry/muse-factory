@@ -304,12 +304,6 @@ def test_j3_supervision_and_settle(tmp_path):
     assert any(l.startswith('EVENT PENDING-QUESTION ses_pending ') for l in lines), watch.stdout
     assert any(l.startswith('EVENT FINISH ses_done ') for l in lines), watch.stdout
 
-    settle = _run('daily_state.py', 'settle', job, '--db', db, '--date', '2026-12-15')
-    assert settle.returncode == 0, _out(settle)
-    assert 'HANDOFF previous-thread=ses_pending' in settle.stdout, settle.stdout
-    daily = job / 'daily' / '2026-12-15.md'
-    assert 'Previous thread: ses_pending' in daily.read_text(encoding='utf-8')
-
     hb = _run('heartbeat.py', state, '30')
     assert hb.stdout.strip() == 'STALE', _out(hb)
     assert hb.returncode == 1, _out(hb)

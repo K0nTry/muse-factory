@@ -130,6 +130,14 @@ def _readback_object(path, label):
     return value
 
 
+_FAILURE_RE = re.compile(r"\b(?:fail(?:ed|s|ing|ures?)|errors?)\b")
+_USAGE_RE = re.compile(r"\b(?:usage (?:limit|hit)|rate limit|quota (?:exceeded|exhausted)|too many requests)\b")
+_DONE_RE = re.compile(r"\b(?:done|completed|success)\b")
+_BLOCKED_RE = re.compile(r"\bblocked\b")
+_TERMINAL_STATUSES = ("done", "completed", "succeeded", "error", "failed",
+                      "blocked", "stopped", "interrupted", "cancelled", "timeout")
+
+
 def _classify_thread_event(path):
     try:
         event = json.load(sys.stdin) if path == "-" else _readback_object(path, "thread event")
@@ -149,24 +157,35 @@ def _classify_thread_event(path):
     status = status.strip().lower()
     markers = re.sub(r"[-_\s]+", " ", text.lower()).strip()
     if pending_count or status in ("question", "pending-question"):
-        classification = "QUESTION"
+        if (status and status in _TERMINAL_STATUSES) or _FAILURE_RE.search(markers) \
+                or _USAGE_RE.search(markers) or _BLOCKED_RE.search(markers):
+            classification = "UNCLEAR"
+        else:
+            classification = "QUESTION"
     elif status in ("done", "completed", "succeeded"):
-        classification = "ERROR" if re.search(r"\b(?:fail(?:ed|s|ing|ures?)?|errors?)\b", markers) else "DONE"
+        if _FAILURE_RE.search(markers) or _BLOCKED_RE.search(markers):
+            classification = "UNCLEAR"
+        elif _USAGE_RE.search(markers):
+            classification = "USAGE_HIT"
+        else:
+            classification = "DONE"
     elif status in ("interrupted", "cancelled", "timeout", "stopped"):
-        classification = "ERROR"
-    elif status == "usage_hit" or re.search(
-        r"\b(?:usage (?:limit|hit)|rate limit|quota (?:exceeded|exhausted)|too many requests)\b",
-        markers,
-    ):
+        classification = "UNCLEAR" if _DONE_RE.search(markers) else "ERROR"
+    elif status == "usage_hit":
         classification = "USAGE_HIT"
-    elif status == "blocked" or re.search(r"\bblocked\b", markers):
-        classification = "BLOCKED"
-    elif status in ("error", "failed") or re.match(r"(?:error|failed)\b", markers):
-        classification = "ERROR"
+    elif status == "blocked":
+        classification = "UNCLEAR" if _DONE_RE.search(markers) else "BLOCKED"
+    elif status in ("error", "failed"):
+        if _USAGE_RE.search(markers):
+            classification = "USAGE_HIT"
+        elif _DONE_RE.search(markers):
+            classification = "UNCLEAR"
+        else:
+            classification = "ERROR"
     elif status in ("running", "working"):
-        classification = "NONE"
+        classification = "UNCLEAR" if _FAILURE_RE.search(markers) else "NONE"
     else:
-        classification = "ERROR"
+        classification = "UNCLEAR"
     print(classification)
     return 0
 
