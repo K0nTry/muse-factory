@@ -528,22 +528,61 @@ def _goal_precheck_error(jobdir):
         return 'GOAL-REQUEST.md missing'
     if not req.read_bytes().strip():
         return 'GOAL-REQUEST.md empty'
+    intent = Path(jobdir) / 'INTENT.md'
+    if not intent.is_file():
+        return 'INTENT.md missing'
+    if not intent.read_bytes().strip():
+        return 'INTENT.md empty'
     _lines, err = _goal_lines_and_error(jobdir)
     return err
 
 
 def compute_goal_hash(jobdir):
+    """Goal hash = GOAL-REQUEST + INTENT (required) + PLAN goal lines."""
     job = Path(jobdir)
     lines, err = _goal_lines_and_error(job)
     if err:
         raise ValueError(err)
+    intent = job / 'INTENT.md'
+    if not intent.is_file():
+        raise ValueError('INTENT.md missing')
     payload = (job / 'GOAL-REQUEST.md').read_bytes() + b'\n' \
-        + '\n'.join(lines).encode('utf-8')
-    try:
-        payload += b'\n' + (job / 'INTENT.md').read_bytes()
-    except FileNotFoundError:
-        pass
+        + '\n'.join(lines).encode('utf-8') + b'\n' + intent.read_bytes()
     return hashlib.sha256(payload).hexdigest()
+
+
+def compute_plan_hash(jobdir):
+    """Plan hash = whole PLAN (scope, frozen, gate, checks)."""
+    plan = Path(jobdir) / 'PLAN.md'
+    if not plan.is_file():
+        raise ValueError('PLAN.md missing')
+    return hashlib.sha256(plan.read_bytes()).hexdigest()
+
+
+def _parse_confirmed_hashes(value):
+    """Parse 'goal=<sha> plan=<sha>' or legacy single '<sha>'."""
+    v = str(value or '').strip()
+    if not v:
+        return '', ''
+    m_goal = re.search(r'\bgoal=([0-9a-f]{64})\b', v)
+    m_plan = re.search(r'\bplan=([0-9a-f]{64})\b', v)
+    if m_goal or m_plan:
+        return (m_goal.group(1) if m_goal else ''), (m_plan.group(1) if m_plan else '')
+    if re.fullmatch(r'[0-9a-f]{64}', v):
+        return v, ''  # legacy single goal hash
+    return '', ''
+
+
+def _parse_confirmed_by(value, raw_line=''):
+    # "declared by <name>" may appear in Goal confirmed at line or separately
+    m = re.search(r'\bdeclared by\s+(\S+)', str(value or ''))
+    if m:
+        return m.group(1)
+    m = re.search(r'\bdeclared by\s+(\S+)', str(raw_line or ''))
+    if m:
+        return m.group(1)
+    v = str(value or '').strip()
+    return v or ''
 
 
 def goal_gate_error(jobdir):
@@ -555,18 +594,41 @@ def goal_gate_error(jobdir):
     if not state.is_file():
         return 'STATE.md lacks Goal confirmed hash'
     values = {}
+    at_raw = ''
+    by_val = ''
     for line in state.read_text(encoding='utf-8', errors='replace').splitlines():
         stripped = line.strip()
-        for key in ('Goal confirmed hash', 'Goal confirmed at'):
+        for key in ('Goal confirmed hash', 'Goal confirmed at', 'Goal confirmed by'):
             if key not in values and stripped.startswith(f'{key}:'):
                 values[key] = stripped[len(key) + 1:].strip()
+                if key == 'Goal confirmed at':
+                    at_raw = stripped
+        if stripped.startswith('Goal confirmed by:'):
+            by_val = stripped[len('Goal confirmed by:'):].strip()
     if not values.get('Goal confirmed hash'):
         return 'STATE.md lacks Goal confirmed hash'
     if not values.get('Goal confirmed at'):
         return 'STATE.md lacks Goal confirmed at'
-    if values['Goal confirmed hash'] != compute_goal_hash(job):
-        return ('goal hash mismatch (drift): Goal confirmed hash does not match '
-                'GOAL-REQUEST.md, PLAN.md goal lines and INTENT.md')
+    goal_hash, plan_hash = _parse_confirmed_hashes(values.get('Goal confirmed hash'))
+    if not goal_hash:
+        return 'STATE.md lacks Goal confirmed hash'
+    try:
+        cur_goal = compute_goal_hash(job)
+    except ValueError as exc:
+        return f'goal drift: {exc}'
+    if goal_hash != cur_goal:
+        return ('goal hash mismatch (drift): owner goal/intent changed; owner '
+                'must be asked to confirm the new goal (Muse runs confirm-goal)')
+    # plan hash: if recorded, enforce it
+    if plan_hash:
+        try:
+            cur_plan = compute_plan_hash(job)
+        except ValueError as exc:
+            return f'plan drift: {exc}'
+        if plan_hash != cur_plan:
+            return ('plan drift: PLAN changed after goal confirmation (scope/frozen/'
+                    'gate/checks or other plan content). Muse must run confirm-goal '
+                    'again; the owner is not asked unless the goal itself changed.')
     return None
 
 
@@ -627,6 +689,61 @@ def _git_run(repo, *args, timeout=60):
     return proc.returncode, (proc.stdout or '').strip(), (proc.stderr or '').strip()
 
 
+def _verify_log_or_err(job):
+    """Return None if log ok, else (exit_code, message) for tampered log."""
+    ok, bad_line, msg = store.verify_detail(job)
+    if ok:
+        return None
+    if bad_line is None:
+        return 2, f'error: events log broken ({msg})'
+    return 2, f'error: events log broken at line {bad_line} ({msg})'
+
+
+def _refuse_tampered_log(job):
+    err = _verify_log_or_err(job)
+    if err:
+        code, msg = err
+        print(msg, file=sys.stderr)
+        return code
+    return None
+
+
+def _dispatch_count(job, wp):
+    """Number of dispatches (RUNNING entries) for wp, from the log."""
+    try:
+        return store.count_events(job, 'dispatched', wp)
+    except ValueError:
+        return 0
+
+
+def _overlay_log(row, job):
+    """Overlay log-derived fields onto a board row (log is the source of truth)."""
+    try:
+        ok, _line, _msg = store.verify_detail(job)
+        if not ok:
+            # broken log: do not trust it (reconcile will flag; plan/transition refuse earlier)
+            return row
+        ls = _log_row_state(job, row['wp'])
+        row['status'] = ls['status']
+        row['attempt'] = ls['attempt']
+        row['owner'] = ls['owner']
+        row['note'] = ls['note']
+    except Exception:
+        # fall back to board row when log unreadable
+        try:
+            row['attempt'] = _dispatch_count(job, row['wp'])
+        except Exception:
+            pass
+    return row
+
+
+def _rows_for_decision(job, board_path):
+    rows = parse_board(board_path)
+    for r in rows:
+        _overlay_log(r, job)
+    return rows
+
+
 def _git_cwd_info():
     """Best-effort git facts about the cwd: (toplevel, branch, head) or Nones.
     Dispatch happens from inside the package repo; accept later demands the
@@ -651,21 +768,90 @@ def _identity_fields(return_text):
     return dict(re.findall(r'\b(branch|base|head)=(\S+)', m.group(1)))
 
 
-def _last_event(job, etype, wp):
-    """Last event of a type for a WP, or None. Assumes the log verifies."""
-    path = Path(job) / 'events.jsonl'
+def _events(jobdir):
+    path = Path(jobdir) / 'events.jsonl'
     if not path.exists():
-        return None
-    found = None
+        return []
+    out = []
     for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+        if not line.strip():
+            continue
         try:
-            record = json.loads(line)
+            obj = json.loads(line)
         except ValueError:
             continue
-        if (isinstance(record, dict) and record.get('type') == etype
-                and record.get('wp') == wp):
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def _last_event(job, etype, wp):
+    """Last event of a type for a WP, or None. Assumes the log verifies."""
+    found = None
+    for record in _events(job):
+        if record.get('type') == etype and record.get('wp') == wp:
             found = record
     return found
+
+
+def _wp_status_from_log(job, wp):
+    """Status from log: last status-bearing event, else TODO."""
+    status = 'TODO'
+    for e in _events(job):
+        if e.get('wp') != wp:
+            continue
+        t = e.get('type')
+        if t == 'dispatched':
+            status = 'RUNNING'
+        elif t == 'transition':
+            st = str(e.get('status', '')).upper()
+            if st in STATUSES:
+                status = st
+        elif t == 'accepted':
+            status = 'DONE'
+    return status
+
+
+def _wp_owner_from_log(job, wp):
+    owner = '-'
+    for e in _events(job):
+        if e.get('wp') != wp:
+            continue
+        t = e.get('type')
+        if t == 'dispatched':
+            owner = e.get('owner') or owner
+        elif t == 'transition' and 'owner' in e:
+            owner = e.get('owner') or '-'
+    return owner
+
+
+def _wp_note_from_log(job, wp):
+    note = '-'
+    for e in _events(job):
+        if e.get('wp') != wp:
+            continue
+        t = e.get('type')
+        if t == 'transition' and 'note' in e:
+            note = e.get('note') or '-'
+    return note
+
+
+def _log_row_state(job, wp):
+    return {
+        'status': _wp_status_from_log(job, wp),
+        'attempt': _dispatch_count(job, wp),
+        'owner': _wp_owner_from_log(job, wp),
+        'note': _wp_note_from_log(job, wp),
+    }
+
+
+def _require_log_ok(job):
+    ok, line_no, msg = store.verify_detail(job)
+    if ok:
+        return None
+    if line_no is not None:
+        return f'events log broken at line {line_no}: {msg} (events.jsonl:{line_no})'
+    return f'events log broken: {msg}'
 
 
 def _proof_reasons(job, wp, repo, branch, base, head, ticket_path, return_path,
@@ -757,9 +943,10 @@ def _accept_proof(job, wp, row, ticket_path, return_path):
     if row['status'] not in ('RUNNING', 'VERIFY'):
         return ([f"status {row['status']}: accept needs a dispatched package "
                  '(RUNNING) or one in VERIFY'], {}, ('', '', '', ''))
-    if not store.verify(job):
-        return (['events log broken (events.jsonl chain invalid)'], {},
-                ('', '', '', ''))
+    ok, bad_line, msg = store.verify_detail(job)
+    if not ok:
+        detail = f' at line {bad_line}' if bad_line is not None else ''
+        return ([f'events log broken{detail} ({msg})'], {}, ('', '', '', ''))
     dispatched = _last_event(job, 'dispatched', wp)
     if dispatched is None:
         return (['no dispatch event (run transition ... RUNNING first)'], {},
@@ -804,8 +991,11 @@ def cmd_accept(args):
     if not board_path.is_file():
         print(f'error: board missing: {board_path}', file=sys.stderr)
         return 2
+    tamper = _refuse_tampered_log(job)
+    if tamper:
+        return tamper
     wp = args.wp
-    rows = parse_board(board_path)
+    rows = _rows_for_decision(job, board_path)
     row = next((r for r in rows if r['wp'] == wp), None)
     if row is None:
         print(f'error: unknown WP: {wp}', file=sys.stderr)
@@ -813,6 +1003,9 @@ def cmd_accept(args):
     ticket_path = job / 'tickets' / f'{wp}.md'
     return_path = job / 'returns' / f'{wp}.md'
     with store.lock(job):
+        tamper = _refuse_tampered_log(job)
+        if tamper:
+            return tamper
         reasons, proof, refs = _accept_proof(job, wp, row, ticket_path, return_path)
         if reasons:
             try:
@@ -853,10 +1046,13 @@ def cmd_confirm_goal(args):
     if err:
         print(f'GOAL GATE: {err}', file=sys.stderr)
         return 2
-    digest = compute_goal_hash(job)
-    hash_line = f'Goal confirmed hash: {digest}'
-    at_line = f'Goal confirmed at: {now_iso()}'
-    by_line = 'Goal confirmed by: muse'
+    goal_digest = compute_goal_hash(job)
+    plan_digest = compute_plan_hash(job)
+    by = str(getattr(args, 'by', None) or 'muse').strip() or 'muse'
+    hash_line = f'Goal confirmed hash: goal={goal_digest} plan={plan_digest}'
+    at_line = f'Goal confirmed at: {now_iso()} declared by {by}'
+    # keep legacy by-line for backward readers, but default stays muse
+    by_line = f'Goal confirmed by: {by}'
     state = job / 'STATE.md'
     if state.is_file():
         out, seen_hash, seen_at, seen_by = [], False, False, False
@@ -887,7 +1083,7 @@ def cmd_confirm_goal(args):
         state.write_text('\n'.join(out) + '\n', encoding='utf-8')
     else:
         state.write_text(f'# STATE\n{hash_line}\n{at_line}\n{by_line}\n', encoding='utf-8')
-    print(f'GOAL CONFIRMED {digest[:12]}')
+    print(f'GOAL CONFIRMED goal={goal_digest[:12]} plan={plan_digest[:12]}')
     return 0
 
 
@@ -897,7 +1093,10 @@ def cmd_status(args):
     if not board_path.is_file():
         print(f'error: board missing: {board_path}', file=sys.stderr)
         return 2
-    rows = parse_board(board_path)
+    tamper = _refuse_tampered_log(job)
+    if tamper:
+        return tamper
+    rows = _rows_for_decision(job, board_path)
     for r in rows:
         print(format_row(r))
     lost = _supervision_lost_line(job, rows)
@@ -982,6 +1181,9 @@ def cmd_reconcile(args):
 
 def _reconcile_locked(args, job, board_path):
     rows = parse_board(board_path)
+    # Overlay log-derived attempts (log is source of truth).
+    for r in rows:
+        _overlay_log(r, job)
     lost_line = _supervision_lost_line(job, rows)
     tickets, flags = parse_tickets(job)
     plan = load_plan(job)
@@ -1011,13 +1213,28 @@ def _reconcile_locked(args, job, board_path):
         r['ticket'] = ticket_state(wp, tickets, plan)
         if r['status'] == 'RUNNING' and (job / 'returns' / f'{wp}.md').is_file():
             r['status'] = 'VERIFY'
+            try:
+                store.append(job, {'type': 'transition', 'wp': wp, 'status': 'VERIFY',
+                                   'owner': r.get('owner', '-'), 'note': 'return present',
+                                   'ts': now})
+            except Exception:
+                pass
         if lost_line and r['status'] == 'RUNNING':
-            # the lost dispatch counts as an attempt; freeing the row releases its locks
+            # freeing the row releases its locks; attempts are dispatch-counted
             r.update(status='TODO', owner='-', note='supervision lost',
-                     attempt=r['attempt'] + 1, updated=now)
+                     updated=now)
+            r['attempt'] = _dispatch_count(job, wp)
+            try:
+                store.append(job, {'type': 'transition', 'wp': wp, 'status': 'TODO',
+                                   'owner': '-', 'note': 'supervision lost',
+                                   'ts': now})
+            except Exception:
+                pass
         after = (r['status'], r['wave'], tuple(r['depends']), tuple(r['conflicts']))
         if after != before:
             r['updated'] = now
+        # always keep attempt from log
+        r['attempt'] = _dispatch_count(job, wp)
     for wp in sorted(source):
         if wp in existing:
             continue
@@ -1112,9 +1329,12 @@ def cmd_plan(args):
     if not board_path.is_file():
         print(f'error: board missing: {board_path}', file=sys.stderr)
         return 2
+    tamper = _refuse_tampered_log(job)
+    if tamper:
+        return tamper
     if _refuse_goal(job):
         return 2
-    rows = parse_board(board_path)
+    rows = _rows_for_decision(job, board_path)
     by_wp = {r['wp']: r for r in rows}
     plan = load_plan(job)
     tickets, _ = parse_tickets(job)
@@ -1226,11 +1446,21 @@ def cmd_transition(args):
     if not board_path.is_file():
         print(f'error: board missing: {board_path}', file=sys.stderr)
         return 2
+    log_err = _require_log_ok(job)
+    if log_err:
+        print(f'error: {log_err}', file=sys.stderr)
+        return 2
     rows = parse_board(board_path)
     row = next((r for r in rows if r['wp'] == args.wp), None)
     if row is None:
         print(f'error: unknown WP: {args.wp}', file=sys.stderr)
         return 2
+    # log is truth for state
+    ls = _log_row_state(job, args.wp)
+    row['status'] = ls['status']
+    row['attempt'] = ls['attempt']
+    row['owner'] = ls['owner']
+    row['note'] = ls['note']
     target = str(args.status).upper()
     if target == 'DONE':
         print(f'error: DONE is not a manual transition for {args.wp}; the only '
@@ -1238,24 +1468,49 @@ def cmd_transition(args):
               file=sys.stderr)
         return 1
     current = row['status']
-    provided = args.owner is not None or args.attempt is not None or args.note is not None
+    provided = args.owner is not None or args.note is not None
     valid = target in STATUSES and (
         (target == current and provided) or target in ALLOWED.get(current, set()))
-    if args.attempt is not None and args.attempt < 0:
-        valid = False
     if not valid:
         print(f'error: invalid transition {current}->{target} for {args.wp}',
               file=sys.stderr)
         return 1
     if target == 'RUNNING' and _refuse_goal(job):
         return 2
-    if target == 'RUNNING' and current != 'RUNNING' and _predispatch_block(job, args.wp):
-        return 3
+    if target == 'RUNNING' and current != 'RUNNING':
+        dc = _dispatch_count(job, args.wp)
+        if dc >= 2:
+            note = str(args.note or '')
+            is_f9_f15 = bool(re.search(r'\b(F9|F15)\b', note))
+            ticket_path = job / 'tickets' / f'{args.wp}.md'
+            cur_hash = (hashlib.sha256(ticket_path.read_bytes()).hexdigest()
+                        if ticket_path.is_file() else '')
+            last_disp = _last_event(job, 'dispatched', args.wp)
+            last_hash = (last_disp or {}).get('ticket', '')
+            changed = bool(cur_hash and last_hash and cur_hash != last_hash)
+            has_reissue = any(e.get('type') == 'reissue' and e.get('wp') == args.wp
+                              for e in _events(job))
+            if not (is_f9_f15 and changed and note.strip() and not has_reissue):
+                print(f'error: dispatch cap reached for {args.wp} ({dc}/2); '
+                      f'third dispatch refused (reissue requires F9/F15 reason, '
+                      f'changed ticket, and is allowed once)', file=sys.stderr)
+                return 1
+        if _predispatch_block(job, args.wp):
+            return 3
     with store.lock(job):
-        if args.attempt is not None:
-            row['attempt'] = args.attempt
-        elif current == 'VERIFY' and target in ('TODO', 'BLOCKED'):
-            row['attempt'] += 1
+        ls = _log_row_state(job, args.wp)
+        row['status'] = ls['status']
+        row['attempt'] = ls['attempt']
+        row['owner'] = ls['owner']
+        row['note'] = ls['note']
+        current = row['status']
+        valid = target in STATUSES and (
+            (target == current and (args.owner is not None or args.note is not None))
+            or target in ALLOWED.get(current, set()))
+        if not valid:
+            print(f'error: invalid transition {current}->{target} for {args.wp}',
+                  file=sys.stderr)
+            return 1
         row['status'] = target
         if args.owner is not None:
             row['owner'] = sanitize_cell(args.owner)
@@ -1266,21 +1521,48 @@ def cmd_transition(args):
             tickets, _flags = parse_tickets(job)
             row['ticket'] = ticket_state(row['wp'], tickets, plan)
         row['updated'] = now_iso()
-        if target == 'RUNNING':
-            # Dispatch record for `accept`: the refs come from the cwd's git
-            # repo (dispatch runs inside the package repo). No repo -> empty
-            # fields -> accept refuses later (fail closed).
+        if target == 'RUNNING' and current != 'RUNNING':
             toplevel, branch, head_sha = _git_cwd_info()
             ticket_path = job / 'tickets' / f'{args.wp}.md'
-            store.append(job, {
+            cur_hash = (hashlib.sha256(ticket_path.read_bytes()).hexdigest()
+                        if ticket_path.is_file() else '')
+            dc = _dispatch_count(job, args.wp)
+            ev = {
                 'type': 'dispatched', 'wp': args.wp,
                 'repo': toplevel or '', 'branch': branch or '',
                 'base': head_sha or '',
-                'ticket': (hashlib.sha256(ticket_path.read_bytes()).hexdigest()
-                           if ticket_path.is_file() else ''),
-                'owner': row['owner'], 'attempt': row['attempt'],
+                'ticket': cur_hash,
+                'owner': row['owner'], 'attempt': dc + 1,
+                'ts': now_iso()}
+            store.append(job, ev)
+            if dc >= 2:
+                store.append(job, {'type': 'reissue', 'wp': args.wp,
+                                   'reason': sanitize_cell(args.note or ''),
+                                   'ticket': cur_hash, 'ts': now_iso()})
+        else:
+            store.append(job, {
+                'type': 'transition', 'wp': args.wp, 'status': target,
+                'owner': row['owner'], 'note': row['note'],
                 'ts': now_iso()})
-        write_board(board_path, rows)
+        rows2 = parse_board(board_path)
+        for rr in rows2:
+            ls2 = _log_row_state(job, rr['wp'])
+            rr['status'] = ls2['status']
+            rr['attempt'] = ls2['attempt']
+            rr['owner'] = ls2['owner']
+            rr['note'] = ls2['note']
+            if rr['wp'] == args.wp:
+                rr['updated'] = row['updated']
+                rr['ticket'] = row.get('ticket', rr.get('ticket', '-'))
+            if plan is not None:
+                tickets, _flags = parse_tickets(job)
+                rr['ticket'] = ticket_state(rr['wp'], tickets, plan)
+        write_board(board_path, rows2)
+    out = _log_row_state(job, args.wp)
+    row['status'] = out['status']
+    row['attempt'] = out['attempt']
+    row['owner'] = out['owner']
+    row['note'] = out['note']
     print(format_row(row))
     return 0
 
@@ -1305,6 +1587,7 @@ def main(argv=None):
     p = sub.add_parser('confirm-goal',
                        help="Muse records goal confirmation from the owner's verbatim words")
     p.add_argument('jobdir')
+    p.add_argument('--by', default=None)
     p = sub.add_parser('status')
     p.add_argument('jobdir')
     p = sub.add_parser('transition')
@@ -1312,7 +1595,6 @@ def main(argv=None):
     p.add_argument('wp')
     p.add_argument('status')
     p.add_argument('--owner', default=None)
-    p.add_argument('--attempt', type=int, default=None)
     p.add_argument('--note', default=None)
     p = sub.add_parser('accept',
                        help='the only path to DONE: mechanical proof of one package')

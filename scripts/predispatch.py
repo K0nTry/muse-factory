@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import store
 from ticket_lint import (NON_BUILDER_LANES, dispatch_field_errors, rules_errors,
                          ticket_fields)
 
@@ -81,6 +82,9 @@ def _board_rows(jobdir):
         if not line.startswith('|'):
             continue
         cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        # tolerate note cells containing '|' by rejoining like board.py
+        if len(cells) > 10:
+            cells = cells[:8] + ['|'.join(cells[8:-1]).strip(), cells[-1]]
         if len(cells) == 10 and re.fullmatch(r'WP-\d+', cells[0]):
             try:
                 attempt = int(cells[6])
@@ -180,8 +184,14 @@ def check(jobdir, wp, policy=None, guard_fn=None):
         if count > 1:
             reasons.append(f'more than one active {name} lane on BOARD including this dispatch')
     row = rows.get(wp)
-    if row and row['attempt'] >= int(policy['max_attempts']):
-        reasons.append(f"attempt cap reached ({row['attempt']}/{policy['max_attempts']})")
+    # Attempts from log only (one truth). Missing log => 0 dispatches.
+    try:
+        attempt_n = store.count_events(jobdir, 'dispatched', wp)
+    except ValueError:
+        attempt_n = 0
+        reasons.append('events log broken')
+    if attempt_n >= int(policy['max_attempts']):
+        reasons.append(f"attempt cap reached ({attempt_n}/{policy['max_attempts']})")
     free_models = policy.get('free_models', ())
     paid = _is_paid(fields['Model'], free_models)
     declared_paid = (fields['Paid'] or '').lower()

@@ -132,25 +132,79 @@ def append(jobdir, event):
         _atomic_write(path, content)
 
 
-def verify(jobdir) -> bool:
-    """True when the log is absent, empty, or every line is valid JSON with an
-    intact chain; False otherwise. Never raises on content problems."""
+def verify_detail(jobdir):
+    """(ok, bad_line_number_or_None, message). Never raises on content."""
     try:
         path = Path(jobdir) / 'events.jsonl'
         if not path.exists():
-            return True
+            return True, None, 'ok'
         text = path.read_text(encoding='utf-8', errors='replace')
         prev = GENESIS
-        for line in text.splitlines():
+        for i, line in enumerate(text.splitlines(), start=1):
             if not line.strip():
-                return False
+                return False, i, f'empty line {i}'
             try:
                 record = json.loads(line)
             except ValueError:
-                return False
+                return False, i, f'bad json at line {i}'
             if not isinstance(record, dict) or record.get('prev') != prev:
-                return False
+                return False, i, f'chain broken at line {i}'
             prev = _chain_hash(line)
-        return True
-    except Exception:
-        return False
+        return True, None, 'ok'
+    except Exception as exc:
+        return False, None, f'error: {exc}'
+
+
+def verify(jobdir) -> bool:
+    """True when the log is absent, empty, or every line is valid JSON with an
+    intact chain; False otherwise. Never raises on content problems."""
+    ok, _line, _msg = verify_detail(jobdir)
+    return ok
+
+
+def read_events(jobdir):
+    """Return list of event dicts in order. Raises ValueError on tamper/bad log."""
+    path = Path(jobdir) / 'events.jsonl'
+    if not path.exists():
+        return []
+    text = path.read_text(encoding='utf-8', errors='replace')
+    prev = GENESIS
+    events = []
+    for idx, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            raise ValueError(f'events.jsonl line {idx}: empty line')
+        try:
+            record = json.loads(line)
+        except ValueError as exc:
+            raise ValueError(f'events.jsonl line {idx}: invalid JSON') from exc
+        if not isinstance(record, dict) or record.get('prev') != prev:
+            raise ValueError(f'events.jsonl line {idx}: chain broken')
+        events.append(record)
+        prev = _chain_hash(line)
+    return events
+
+
+def count_events(jobdir, etype=None, wp=None):
+    """Count matching events. Returns 0 on missing log; raises on tamper."""
+    events = read_events(jobdir)
+    n = 0
+    for ev in events:
+        if etype is not None and ev.get('type') != etype:
+            continue
+        if wp is not None and ev.get('wp') != wp:
+            continue
+        n += 1
+    return n
+
+
+def last_event(jobdir, etype=None, wp=None):
+    """Last matching event dict or None. Raises on tamper."""
+    events = read_events(jobdir)
+    found = None
+    for ev in events:
+        if etype is not None and ev.get('type') != etype:
+            continue
+        if wp is not None and ev.get('wp') != wp:
+            continue
+        found = ev
+    return found
