@@ -562,6 +562,9 @@ def test_close_check_partial_then_done_then_extra(tmp_path):
     proc = _run('reconcile', job, '--close-check')
     assert proc.returncode == 1, proc.stdout
     assert _rows(job)['WP-001'][1] != 'DONE'
+    # The VERIFIED rewrite above replaced STATE.md, wiping the goal confirmation;
+    # re-confirm so the transition RUNNING goal gate passes (B1 asserts already ran).
+    _confirm_goal(job)
     # The only path to DONE: dispatch at base in a real repo, work on a
     # branch, Return, then `accept` — close-check re-proves and exits 0.
     repo = tmp_path / 'repo'

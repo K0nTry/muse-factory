@@ -43,6 +43,18 @@ def _commit(repo, message):
     return _git(repo, 'rev-parse', 'HEAD')
 
 
+def _repo(tmp_path, name, base_value, head_value, comment=False):
+    """Repo with base and head commits: impl.VALUE=base at base, =head at head."""
+    repo = tmp_path / name
+    repo.mkdir()
+    _git(repo, 'init', '-q')
+    (repo / 'impl.py').write_text(f'VALUE = {base_value}\n', encoding='utf-8')
+    base = _commit(repo, 'base')
+    head_text = f'VALUE = {head_value}\n' + ('# comment\n' if comment else '')
+    (repo / 'impl.py').write_text(head_text, encoding='utf-8')
+    head = _commit(repo, 'head')
+    return repo, base, head
+
 def _repo_base(tmp_path, name):
     """A repo at its base commit on the builder branch: dispatch happens here,
     the builder's commits come after (head is derived from git at accept)."""
@@ -150,6 +162,14 @@ def _row_status(job, wp):
     return None
 
 
+def _direct_gate(repo):
+    """Run the Gate command directly (no red-green wrapper): the canonical
+    Return Gate block quotes the command's own output, not the wrapper's."""
+    return subprocess.run(
+        [sys.executable, '-c', 'import impl, sys; sys.exit(0 if impl.VALUE == 2 else 1)'],
+        cwd=repo, capture_output=True, text=True, encoding='utf-8',
+        errors='replace', timeout=30)
+
 def test_j1_happy_owner_confirmed(tmp_path):
     target = tmp_path / 'target'
     assert _run('init_project.py', 'init-project', target).returncode == 0
@@ -183,7 +203,7 @@ def test_j1_happy_owner_confirmed(tmp_path):
 
     branch = _git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
     ret = job / 'returns' / 'WP-01.md'
-    _write_return(ret, base, head, branch, proc)
+    _write_return(ret, base, head, branch, _direct_gate(repo))
     proc = _run('return_check.py', ticket, ret, '--repo', repo)
     assert proc.returncode == 0, _out(proc)
     assert proc.stdout.splitlines()[0] == 'ACCEPT', proc.stdout
@@ -220,7 +240,7 @@ def test_j2_failure_card_fix_evidence(tmp_path):
 
     branch = _git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
     ret = job / 'returns' / 'WP-01.md'
-    _write_return(ret, base, fixed, branch, gate_proc)
+    _write_return(ret, base, fixed, branch, _direct_gate(repo))
     proc = _run('return_check.py', ticket, ret, '--repo', repo)
     assert proc.returncode == 0, _out(proc)
     assert proc.stdout.splitlines()[0] == 'ACCEPT', proc.stdout
