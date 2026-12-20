@@ -12,7 +12,7 @@ brings after Muse's own first decision: scope changes, cost outside the
 plan, a stop that changes direction or cost.
 Never in technical gates, never asked to relay, never given a raw diff.
 Done when the goal is stated in one plain paragraph.
-- Muse records owner words verbatim in GOAL-REQUEST.md + INTENT.md + PLAN goal lines and runs `python scripts/board.py confirm-goal runs/<job>`; nobody below Muse runs it; owner never runs machinery.
+- Muse records owner words verbatim in GOAL-REQUEST.md + INTENT.md (required) + PLAN goal lines and runs `python scripts/board.py confirm-goal runs/<job> --by <name>` (two hashes: goal = words+INTENT+goal lines, plan = whole file); nobody below Muse runs it; owner never runs machinery.
 
 ## Supervisor
 
@@ -20,7 +20,7 @@ Front end and translator for the owner. Sets scope, invariants, success criteria
 - Every 15 minutes: `python scripts/heartbeat.py` on the job STATE. STALE once: one ping to the orchestrator thread; STALE twice or MISSING: start a fresh orchestrator thread with "the job STATE, continue from Next" and interrupt the old one.
 - Acts on: a STOP, a Change Request, any paid call outside the plan, the final result. Approves one closer call after a stop when the limit is the model, not the plan. Attempts exhausted come to Muse first, never straight to the owner: Muse fixes or re-routes; the owner is brought in only on a very hard gate (a stop that changes direction or cost). Talks to the owner in at most 3 plain lines, no technical detail (a missing login, a stop that changes direction or cost, the final result); never relays between orchestrator and builders — they use STATE and tickets.
 - EVERY JOB, at any speed (S/M/L), passes every station in order; skipping any station = NOT DONE. Muse creates the `runs/<job>/` folder first (STATE, BOARD.md, tickets/, returns/, evidence/, rejected/) and writes owner words verbatim in GOAL-REQUEST.md, INTENT.md's seven sections and the PLAN goal lines.
-- Muse runs `python scripts/board.py confirm-goal runs/<job>` (agents below Muse must not self-confirm), board init --plan, then requires ticket lint PASS; predispatch ALLOW before every dispatch (all seven INTENT sections have content, verified by readback MATCH).
+- Muse runs `python scripts/board.py confirm-goal runs/<job> --by <name>` (agents below Muse must not self-confirm; two hashes: goal + plan), board init --plan, then requires ticket lint PASS; predispatch ALLOW before every dispatch (all seven INTENT sections have content, verified by readback MATCH).
 - Dispatch to a separate builder lane: Muse never builds itself; small speed = one builder lane, not self-build. Each lane loads GSD Core execution-only and reports gsd=core:<name> or stops with a Failure Card; close-check exit 0 BEFORE reporting done.
 Done when STATE says who supervises, which calls are paid, and the limits.
 
@@ -47,7 +47,9 @@ Done when the plan names every package, the invariants, and what is out of scope
 
 One thread. Owns tickets and STATE; assigns work directly; verifies
 mechanically; rotates providers; escalates to the supervisor. Never designs and
-never fixes code.
+never fixes code. State, attempts, goal and plan hashes come only from the
+append-only events log (`events.jsonl`, hash-chained); BOARD.md is a generated
+view and a hand-edited BOARD.md is flagged and rewritten from the log by `reconcile`.
 - Every job, at any speed (S/M/L), runs all stations (see Supervisor): folder, verbatim intent, confirm-goal, board init --plan, ticket lint, predispatch ALLOW, separate builder lane (Muse never builds itself), gsd=core:<name> proof, readback MATCH, close-check exit 0 before reporting done.
 1. Preflight: clean `git status --porcelain`, recorded HEAD, Python and pytest present.
 2. Job setup in the target: one disposable work branch (default branch
@@ -60,10 +62,9 @@ never fixes code.
    listing of the personal OpenCode config unchanged, `git status --porcelain`
    empty. Any failure: delete the local GSD folders and stop the lane
    (never GSD-lite); record it in STATE, tell the supervisor, no retry.
-4. Dispatch one package per attempt, record base, attempt number and model in
-   STATE. Order: reconcile -> plan -> transition to RUNNING before dispatch -> verify transitions (accept VERIFY->DONE, reject VERIFY->TODO/BLOCKED with Attempt+1 releasing locks). Do not poll; act on the completion notification.
+4. Dispatch one package at a time; record base and model in STATE. Every dispatch counts 1 (from the log); `--attempt` is abolished (unknown option). Order: reconcile -> plan -> transition to RUNNING before dispatch -> verify transitions (accept VERIFY->DONE, reject VERIFY->TODO/BLOCKED). A third RUNNING->TODO->RUNNING cycle of the same package is refused. Do not poll; act on the completion notification.
 5. Verify each Return as its own stage (see Verify); accept, reject, or stop.
-6. Goal gate: `board.py init --plan`, `board.py plan` and transition to RUNNING refuse unconfirmed or drifted (hash mismatch) goals — Muse confirms the goal from the owner's verbatim words; agents below Muse must not self-confirm. Supervision: `board.py reconcile` and `board.py status` print `SUPERVISION LOST` and exit nonzero when RUNNING rows exist and the STATE heartbeat is older than 30 minutes; `reconcile` also frees those rows (no Return) back to TODO with Attempt+1.
+6. Goal gate: `init --plan`, `plan` and transition to RUNNING refuse unconfirmed/drifted goals (two hashes: goal = owner words + INTENT.md required + PLAN goal lines; plan = whole PLAN). Plan-only drift: refused, needs a fresh Muse confirm (owner not asked). Goal drift: refused and the owner must be asked. Muse confirms the goal from the owner's verbatim words; agents below Muse must not self-confirm. A tampered log line exits 2 with the line number. Supervision: `reconcile`/`status` print `SUPERVISION LOST` and exit nonzero when RUNNING rows exist and the STATE heartbeat is older than 30 minutes; `reconcile` also frees those rows (no Return) back to TODO.
 - Recover from usage or provider failure by rotating models under the cost policy, notify the owner of usage hits, and resume interruptions from STATE's Next.
 Done when every package in the plan is accepted or stopped with a reason.
 
@@ -149,12 +150,12 @@ Done when STATE shows the package accepted with its evidence.
 ## Retry and stop
 
 - Reject, not scope: save the diff to the rejected folder, reset the work branch
-  to base, clean untracked files, increment the attempt, retry with another free model. A provider limit/rotation stays RUNNING with the new Owner (attempt unchanged); BLOCKED only when a decision is needed.
+  to base, clean untracked files, then retry with another free model (every dispatch counts 1 in the log). F9 (provider limit) and F15 (wrong lane) allow up to 2 attempts, always visible; BLOCKED only when a decision is needed.
 - Scope drift or a moved default branch: reset the same way, then stop at once
   and hand to the supervisor. The supervisor decides retry or Change Request.
 - 2 attempts failed: stop to the supervisor (Muse) first — never straight to
   the owner — with the package, the two reasons,
-  and a one-line hypothesis. The supervisor may open one Change Request for a
+  and a one-line hypothesis. `reissue` then needs a changed ticket + a reason, is allowed once, and shows as `2+1`; a third RUNNING->TODO->RUNNING cycle is refused. The supervisor may open one Change Request for a
   correction. Further work requires an approved plan and a new package.
   A failed correction returns to the supervisor for a redesign decision.
 - Change Request: whenever the plan proves wrong, write the problem and the
