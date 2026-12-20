@@ -16,7 +16,7 @@ edit the board.
 `-` means none / not assigned yet. `Updated` is UTC ISO-8601.
 Statuses only: TODO, RUNNING, VERIFY, DONE, BLOCKED, STOPPED. READY is
 computed, never stored. REJECTED is an event (rejected/, Attempt+1, back to
-TODO or BLOCKED at cap 3), not a status.
+TODO or BLOCKED at cap 2), not a status.
 Ticket is derived by the script from the filesystem + PLAN, never hand-set:
 MISSING (no `tickets/<WP>.md`), LINTED (ticket matches its PLAN WP on
 Depends on, May touch, Gate resource, Check ids, Reads when present on
@@ -29,7 +29,7 @@ Pytest/unittest gates with no explicit `Gate resource:` all derive `test-suite`
 and serialize; parallel WPs need distinct resource names set in PLAN and copied
 to tickets.
 READY: Status TODO, all dependencies DONE, Ticket LINTED (computed fresh,
-not the stored cell), Attempt < 3, no lock collision, a free slot, and
+not the stored cell), Attempt < 2, no lock collision, a free slot, and
 verify capacity. WAIT reasons include `split-pending (Ticket MISSING/STALE)`,
 `waiting dependency`, `lock conflict`, `no free slot`,
 `verify capacity full`, `attempt cap`, and `blocked`. Partial PLAN coverage
