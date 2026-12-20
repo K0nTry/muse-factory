@@ -1,11 +1,17 @@
-"""Work-package board: init/reconcile/plan/transition over <jobdir>/BOARD.md.
+"""Work-package board: init/reconcile/plan/transition/accept over <jobdir>/BOARD.md.
 
 confirm-goal: Muse records goal confirmation from the owner's verbatim words.
+accept: the ONLY path to DONE — mechanical proof of one package (dispatch
+event, git-derived refs, May-touch scope, Return, red-green Gate) recorded as
+hash-chained events under the per-job store lock.
 """
-import argparse, hashlib, re, sys
+import argparse, hashlib, json, re, subprocess, sys
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import store
 
 HEADER = '| WP | Status | Wave | Depends on | Conflicts with | Owner | Attempt | Updated | Note | Ticket |'
 SEPARATOR = '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |'
@@ -609,6 +615,233 @@ def _supervision_lost_line(job, rows):
     return None
 
 
+def _git_run(repo, *args, timeout=60):
+    """Run git in a repo; return (rc, stdout.strip(), stderr.strip()).
+    Never raises: a missing repo or broken ref is a failure code, not a crash."""
+    try:
+        proc = subprocess.run(['git', '-C', str(repo), *args], capture_output=True,
+                              text=True, encoding='utf-8', errors='replace',
+                              timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return 127, '', 'git could not run'
+    return proc.returncode, (proc.stdout or '').strip(), (proc.stderr or '').strip()
+
+
+def _git_cwd_info():
+    """Best-effort git facts about the cwd: (toplevel, branch, head) or Nones.
+    Dispatch happens from inside the package repo; accept later demands the
+    real refs, so a missing repo here only means the event records nothing."""
+    def _g(*args):
+        try:
+            proc = subprocess.run(['git', *args], capture_output=True, text=True,
+                                  encoding='utf-8', errors='replace', timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return proc.stdout.strip() if proc.returncode == 0 else None
+    toplevel = _g('rev-parse', '--show-toplevel')
+    if not toplevel:
+        return None, None, None
+    return toplevel, _g('rev-parse', '--abbrev-ref', 'HEAD'), _g('rev-parse', 'HEAD')
+
+
+def _identity_fields(return_text):
+    m = re.search(r'^Identity:\s*(.*)$', return_text, re.M)
+    if not m:
+        return {}
+    return dict(re.findall(r'\b(branch|base|head)=(\S+)', m.group(1)))
+
+
+def _last_event(job, etype, wp):
+    """Last event of a type for a WP, or None. Assumes the log verifies."""
+    path = Path(job) / 'events.jsonl'
+    if not path.exists():
+        return None
+    found = None
+    for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(record, dict) and record.get('type') == etype
+                and record.get('wp') == wp):
+            found = record
+    return found
+
+
+def _proof_reasons(job, wp, repo, branch, base, head, ticket_path, return_path,
+                   ticket_hash=None):
+    """Re-derive the mechanical proof for one package at refs base..head:
+    both refs resolve and differ, head carries work commits beyond base
+    (git cherry semantics — package branches were cherry-picked, so literal
+    ancestry is not the test), every changed file is inside May touch, the
+    changed files equal the Return's Files, the Return checks ACCEPT, and the
+    Gate is red on base and green on head. Returns (reasons, proof);
+    empty reasons = proven. Never raises."""
+    reasons = []
+    proof = {'files': [], 'base_exit': None, 'head_exit': None, 'gate': ''}
+    ticket_path, return_path = Path(ticket_path), Path(return_path)
+    if not ticket_path.is_file():
+        return ([f'ticket missing: {ticket_path.name}'], proof)
+    if not return_path.is_file():
+        return ([f'Return missing: {return_path.name}'], proof)
+    ticket_text = ticket_path.read_text(encoding='utf-8', errors='replace')
+    return_text = return_path.read_text(encoding='utf-8', errors='replace')
+    if ticket_hash is not None:
+        current = hashlib.sha256(ticket_path.read_bytes()).hexdigest()
+        if current != ticket_hash:
+            reasons.append('ticket hash differs from the accepted ticket hash')
+    may = parse_ticket(ticket_path)['may']
+    rc, _out, err = _git_run(repo, 'rev-parse', '--git-dir')
+    if rc != 0:
+        return (reasons + [f'not a git repo (or repo gone): {repo}'], proof)
+    resolved = {}
+    for label, ref in (('base', base), ('head', head)):
+        rc2, out2, _e2 = _git_run(repo, 'rev-parse', '--verify', f'{ref}^{{commit}}')
+        if rc2 != 0:
+            reasons.append(f'{label} ref does not resolve to a commit: {ref!r}')
+        else:
+            resolved[label] = out2
+    if reasons:
+        return (reasons, proof)
+    base_full, head_full = resolved['base'], resolved['head']
+    if base_full == head_full:
+        return (reasons + ['degenerate refs: base == head (no change proven)'],
+                proof)
+    rc3, out3, err3 = _git_run(repo, 'cherry', base_full, head_full)
+    if rc3 != 0:
+        reasons.append(f'git cherry failed: {err3}')
+    elif not any(line.startswith('+') for line in out3.splitlines()):
+        reasons.append('git cherry base head shows no work commits beyond base')
+    rc4, out4, err4 = _git_run(repo, 'diff', '--no-renames', '--name-only',
+                               base_full, head_full)
+    if rc4 != 0:
+        return (reasons + [f'git diff failed: {err4}'], proof)
+    actual = [line for line in out4.splitlines() if line.strip()]
+    proof['files'] = actual
+    outside = sorted(f for f in actual if not any(overlaps(f, m) for m in may))
+    if outside:
+        reasons.append(f'SCOPE: files outside May touch: {", ".join(outside)}')
+    import return_check
+    import gate as gate_mod
+    verdict, rc_reasons = return_check.check(ticket_text, return_text, actual,
+                                             str(repo))
+    if verdict != 'ACCEPT':
+        detail = f': {"; ".join(rc_reasons)}' if rc_reasons else ''
+        reasons.append(f'return_check {verdict}{detail}')
+    gate_cmd = parse_ticket(ticket_path)['gate'].strip('`"\' ')
+    proof['gate'] = gate_cmd
+    if not gate_cmd:
+        reasons.append('ticket has no Gate command')
+    else:
+        try:
+            base_exit, head_exit, verdict_g = gate_mod.red_green(
+                base_full, head_full, gate_cmd, repo=str(repo))
+        except Exception as exc:
+            base_exit = head_exit = None
+            verdict_g = f'gate error: {exc}'
+        proof['base_exit'], proof['head_exit'] = base_exit, head_exit
+        if verdict_g != 'OK':
+            reasons.append(f'GATE {verdict_g} (base exit={base_exit}, '
+                           f'head exit={head_exit})')
+    return (reasons, proof)
+
+
+def _accept_proof(job, wp, row, ticket_path, return_path):
+    """Everything `accept` must prove before DONE. Returns
+    (reasons, proof, refs); empty reasons = proven, refs = (repo, branch,
+    base, head). Head comes from git (the dispatch branch), never the Return;
+    the Return's Identity must agree with dispatch + git."""
+    if row['status'] not in ('RUNNING', 'VERIFY'):
+        return ([f"status {row['status']}: accept needs a dispatched package "
+                 '(RUNNING) or one in VERIFY'], {}, ('', '', '', ''))
+    if not store.verify(job):
+        return (['events log broken (events.jsonl chain invalid)'], {},
+                ('', '', '', ''))
+    dispatched = _last_event(job, 'dispatched', wp)
+    if dispatched is None:
+        return (['no dispatch event (run transition ... RUNNING first)'], {},
+                ('', '', '', ''))
+    repo = dispatched.get('repo') or ''
+    branch = dispatched.get('branch') or ''
+    base = dispatched.get('base') or ''
+    if not (repo and branch and base):
+        return (['dispatch event lacks repo/branch/base (dispatch from inside '
+                 'the package repo)'], {}, (repo, branch, base, ''))
+    rc, head, _err = _git_run(repo, 'rev-parse', '--verify', f'{branch}^{{commit}}')
+    if rc != 0 or not head:
+        return ([f'branch {branch!r} does not resolve in {repo!r}'], {},
+                (repo, branch, base, ''))
+    if not return_path.is_file():
+        return ([f'Return missing: {return_path}'], {}, (repo, branch, base, head))
+    ident = _identity_fields(return_path.read_text(encoding='utf-8',
+                                                  errors='replace'))
+    reasons = []
+    for key, want in (('branch', branch), ('base', base), ('head', head)):
+        if ident.get(key) != want:
+            reasons.append(f'Return Identity {key}={ident.get(key)!r} does not '
+                           f'match {key}={want!r} from dispatch+git')
+    if not ticket_path.is_file():
+        reasons.append(f'ticket missing: {ticket_path}')
+    elif dispatched.get('ticket'):
+        current = hashlib.sha256(ticket_path.read_bytes()).hexdigest()
+        if current != dispatched['ticket']:
+            reasons.append('ticket hash differs from the dispatch-time ticket '
+                           'hash (ticket amended after dispatch)')
+    if reasons:
+        return (reasons, {}, (repo, branch, base, head))
+    proof_reasons, proof = _proof_reasons(job, wp, repo, branch, base, head,
+                                          ticket_path, return_path)
+    return (proof_reasons, proof, (repo, branch, base, head))
+
+
+def cmd_accept(args):
+    """The only path to DONE: prove one package mechanically, then close it."""
+    job = Path(args.jobdir)
+    board_path = job / 'BOARD.md'
+    if not board_path.is_file():
+        print(f'error: board missing: {board_path}', file=sys.stderr)
+        return 2
+    wp = args.wp
+    rows = parse_board(board_path)
+    row = next((r for r in rows if r['wp'] == wp), None)
+    if row is None:
+        print(f'error: unknown WP: {wp}', file=sys.stderr)
+        return 2
+    ticket_path = job / 'tickets' / f'{wp}.md'
+    return_path = job / 'returns' / f'{wp}.md'
+    reasons, proof, refs = _accept_proof(job, wp, row, ticket_path, return_path)
+    if reasons:
+        try:
+            store.append(job, {'type': 'rejected', 'wp': wp,
+                               'reasons': reasons, 'ts': now_iso()})
+        except (OSError, TimeoutError) as exc:
+            print(f'warning: cannot record rejected event: {exc}', file=sys.stderr)
+        print('REJECT')
+        for reason in reasons:
+            print(f'- {reason}', file=sys.stderr)
+        return 1
+    repo, branch, base, head = refs
+    store.append(job, {'type': 'accepted', 'wp': wp, 'repo': repo,
+                       'branch': branch, 'base': base, 'head': head,
+                       'ticket': hashlib.sha256(ticket_path.read_bytes()).hexdigest(),
+                       'files': proof['files'], 'base_exit': proof['base_exit'],
+                       'head_exit': proof['head_exit'], 'ts': now_iso()})
+    evidence = job / 'evidence'
+    evidence.mkdir(parents=True, exist_ok=True)
+    (evidence / f'{wp}-gate.txt').write_text(
+        f'repo: {repo}\nbranch: {branch}\nbase: {base}\nhead: {head}\n'
+        f'gate: {proof["gate"]}\nbase exit={proof["base_exit"]}\n'
+        f'head exit={proof["head_exit"]}\nRED-GREEN: OK\n'
+        f'files: {", ".join(proof["files"])}\naccepted: {now_iso()}\n',
+        encoding='utf-8')
+    row['status'] = 'DONE'
+    row['updated'] = now_iso()
+    write_board(board_path, rows)
+    print('ACCEPT')
+    print(format_row(row))
+    return 0
+
+
 def cmd_confirm_goal(args):
     job = Path(args.jobdir)
     err = _goal_precheck_error(job)
@@ -751,13 +984,8 @@ def cmd_reconcile(args):
     conflicts = compute_conflicts(source)
     flags.extend(frozen_flags(source, cli_frozen))
     flags.extend(wave_flags(source, waves, cycles))
-    verified = set()
-    state = job / 'STATE.md'
-    if state.is_file():
-        for line in state.read_text(encoding='utf-8', errors='replace').splitlines():
-            s = line.lstrip()
-            if s.startswith('VERIFIED:'):
-                verified.update(WP_RE.findall(s))
+    # A VERIFIED line in STATE.md no longer closes anything (bypass B1):
+    # DONE comes only from `accept` and its hash-chained accepted event.
     now = now_iso()
     existing = {r['wp'] for r in rows}
     for r in rows:
@@ -773,8 +1001,6 @@ def cmd_reconcile(args):
         r['ticket'] = ticket_state(wp, tickets, plan)
         if r['status'] == 'RUNNING' and (job / 'returns' / f'{wp}.md').is_file():
             r['status'] = 'VERIFY'
-        if wp in verified:
-            r['status'] = 'DONE'
         if lost_line and r['status'] == 'RUNNING':
             # the lost dispatch counts as an attempt; freeing the row releases its locks
             r.update(status='TODO', owner='-', note='supervision lost',
@@ -787,7 +1013,7 @@ def cmd_reconcile(args):
             continue
         src = source[wp]
         rows.append({
-            'wp': wp, 'status': 'DONE' if wp in verified else 'TODO',
+            'wp': wp, 'status': 'TODO',
             'ticket': ticket_state(wp, tickets, plan),
             'wave': str(waves[wp]) if waves[wp] is not None else '-',
             'depends': list(src['depends']), 'conflicts': conflicts[wp],
@@ -830,6 +1056,31 @@ def cmd_reconcile(args):
             cannot_close = True
             for r in not_done:
                 flags.append(f"FLAG {r['wp']}: not DONE ({r['status']})")
+        # The log is not trusted (bypass B9): every DONE row is re-proven at
+        # its accepted refs — refs, ticket hash, scope, Return — and every
+        # Gate re-runs at the final head. A forged accepted event without
+        # real work fails here.
+        if not store.verify(job):
+            cannot_close = True
+            flags.append('FLAG events log broken (events.jsonl chain invalid)')
+        for r in rows:
+            if r['status'] != 'DONE':
+                continue
+            ev = _last_event(job, 'accepted', r['wp'])
+            if ev is None:
+                cannot_close = True
+                flags.append(f"FLAG {r['wp']}: DONE without an accepted event")
+                continue
+            reasons, _proof = _proof_reasons(
+                job, r['wp'], ev.get('repo') or '', ev.get('branch') or '',
+                ev.get('base') or '', ev.get('head') or '',
+                job / 'tickets' / f"{r['wp']}.md",
+                job / 'returns' / f"{r['wp']}.md",
+                ticket_hash=ev.get('ticket'))
+            for reason in reasons:
+                flags.append(f"FLAG {r['wp']}: {reason}")
+            if reasons:
+                cannot_close = True
     if lost_line:
         flags.append(lost_line)
     print('\n'.join(flags) if flags else 'OK')

@@ -1,4 +1,4 @@
-import hashlib, subprocess, sys
+import hashlib, json, random, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -897,3 +897,58 @@ def test_transition_running_refused_on_predispatch_block(tmp_path):
     assert _rows(job)['WP-001'][1] == 'TODO'
     log = (job / 'predispatch.log').read_text(encoding='utf-8')
     assert 'ticket=WP-001' in log and 'decision=BLOCK' in log
+
+
+def _load_store():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'store', ROOT / 'scripts' / 'store.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_store_interrupted_append_never_leaves_half_log(tmp_path):
+    """B8 intent, adapted: kill a writer mid-append-sequence; the log must
+    always be the old file or the new file, never half (atomic os.replace).
+
+    The frozen B8 in tests/test_bypass_p1.py spawns its writer with a Python
+    SyntaxError (a `for` compound statement after semicolon-separated simple
+    statements is not valid Python in any version), so its child dies before
+    touching the store and the test can never observe a writer. This test
+    keeps the same mechanism check with a valid child program."""
+    store = _load_store()
+    random.seed(20261220)
+    observed = 0
+    for attempt in range(3):
+        job = tmp_path / f'job{attempt}'
+        job.mkdir()
+        code = ('import sys\n'
+                'sys.path.insert(0, sys.argv[1])\n'
+                'import store\n'
+                'for i in range(15):\n'
+                "    store.append(sys.argv[2], {'n': i, 'blob': 'x' * 65536})\n")
+        proc = subprocess.Popen(
+            [sys.executable, '-c', code, str(ROOT / 'scripts'), str(job)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        deadline = time.time() + 15
+        while not (job / 'events.jsonl').exists() and time.time() < deadline:
+            time.sleep(0.01)
+        time.sleep(random.uniform(0.0, 0.05))
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+        proc.stderr.read()
+        proc.stderr.close()
+        ev = job / 'events.jsonl'
+        if ev.exists():
+            for line in ev.read_text(encoding='utf-8', errors='replace').splitlines():
+                if line.strip():
+                    json.loads(line)  # half-file would raise here
+            assert store.verify(job) is True, (
+                f'interrupted write left a broken (half) log on attempt {attempt}')
+            observed += 1
+    assert observed > 0, 'no writer was ever observed with events on disk'
