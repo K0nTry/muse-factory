@@ -291,7 +291,7 @@ def test_b8_interrupted_write_never_leaves_half_file(tmp_path):
     for attempt in range(6):
         job = tmp_path / f'job{attempt}'
         job.mkdir()
-        code = ("import sys; sys.path.insert(0, {scripts!r}); import store; "
+        code = ("import sys; sys.path.insert(0, {scripts!r}); import store\n"
                 "for i in range(15): store.append({job!r}, "
                 "{{'n': i, 'blob': 'x' * 65536}})")
         proc = subprocess.Popen(
