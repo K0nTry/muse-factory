@@ -1,17 +1,28 @@
-"""Return check: reject partial work, accept a complete PASS or an honest FAIL."""
+"""Return check: reject partial work, accept a complete PASS or an honest FAIL.
+
+Phase 1 (A2/A4, B3-B5): the Gate block requires exactly one `exit=` and it must
+be 0; a Check reported PASS must not carry a non-zero exit; a Rules section that
+differs from the canonical template is rejected via ticket_lint.rules_errors;
+`gsd=lite` is rejected in a builder lane regardless of Rules; a degenerate
+Identity (base == head) is rejected on its face. At the CLI, a Return whose
+Identity disagrees with the recorded `dispatched` event is rejected; with no
+event log the board `accept` flow enforces the full chain instead."""
 import argparse
+import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-from ticket_lint import canonical_rules, check_ids, may_touch, rules_block
+from ticket_lint import (canonical_rules, check_ids, may_touch, rules_block,
+                         rules_errors)
 
 FIELDS = ["STATUS", "Attempt", "Identity", "Skills", "Commits",
           "Gate", "Checks", "Files", "UNCHECKED", "Notes"]
 TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "return.md"
 PLACEHOLDER = re.compile(r"<[^<>\n]+>")
 EVIDENCE = re.compile(r"^(PASS|FAIL) (.+) exit=(-?\d+)\b")
+IDENTITY_FIELD = re.compile(r"\b(branch|base|head)=(\S+)")
 
 
 def _fields(text):
@@ -53,13 +64,24 @@ def check(ticket_text, return_text, actual_files=None, base_dir=None):
         reasons.append("Raw template text left: WP-000")
     if "missing" in values["Skills"].lower():
         reasons.append("Skills report contains missing")
-    if rules_block(ticket_text) == canonical_rules() and status == "PASS":
-        skills = values["Skills"]
-        if re.search(r"\bgsd=lite\b", skills):
-            reasons.append("GSD-lite forbidden: lane stop")
-        elif not re.search(r"\bgsd=core:\S+", skills):
-            reasons.append("GSD load proof missing: lane stop")
-
+    rules = rules_block(ticket_text)
+    if rules is not None and re.search(r"^Lane:\s*\S", ticket_text, re.M):
+        # A4/B5: a changed Rules section opens the GSD guard - never allowed.
+        rule_errs = rules_errors(ticket_text)
+        if rule_errs:
+            reasons.append("RULES: " + "; ".join(rule_errs))
+    skills = values["Skills"]
+    if re.search(r"\bgsd=lite\b", skills):
+        # B5: gsd=lite is rejected in a builder lane regardless of Rules.
+        reasons.append("GSD-lite forbidden: lane stop")
+    elif rules == canonical_rules() and status == "PASS" \
+            and not re.search(r"\bgsd=core:\S+", skills):
+        reasons.append("GSD load proof missing: lane stop")
+    identity = dict(IDENTITY_FIELD.findall(values["Identity"]))
+    if identity.get("base") and identity.get("head") \
+            and identity["base"] == identity["head"]:
+        # B4: base == head can never prove a change - reject on its face.
+        reasons.append("degenerate Identity: base == head can never prove a change")
     files = set(re.findall(r"^- (.+)$", values["Files"], re.M))
     outside = sorted(files - set(may_touch(ticket_text)))
     if outside:
@@ -81,8 +103,11 @@ def check(ticket_text, return_text, actual_files=None, base_dir=None):
     if values["UNCHECKED"] != "none":
         reasons.append("UNCHECKED is not none")
     gate = values["Gate"].splitlines()
-    if len(gate) < 2 or not any(re.match(r"exit=0\b", line.strip()) for line in gate[1:]):
-        reasons.append("Gate block has no exit=0")
+    # B3a: exactly one exit= in the Gate block, and it must be 0. A block
+    # carrying a failing run and a passing run at once is rejected.
+    exits = re.findall(r"\bexit=(-?\d+)", "\n".join(gate[1:]))
+    if len(gate) < 2 or len(exits) != 1 or exits[0] != "0":
+        reasons.append("Gate block needs exactly one exit= and it must be exit=0")
     evidence = {}
     for line in values["Checks"].splitlines():
         match = re.match(r"^- (C-\d+):", line)
@@ -92,6 +117,9 @@ def check(ticket_text, return_text, actual_files=None, base_dir=None):
         if not parsed:
             reasons.append(f"Incomplete check evidence: {line.strip()}")
             continue
+        if parsed[1] == "PASS" and parsed[3] != "0":
+            # B3b: a Check reported PASS while its command exited non-zero.
+            reasons.append(f"Check {match[1]}: PASS with exit={parsed[3]}")
         evidence.setdefault(match[1], set()).add(parsed[1])
     for check_id, _ in check_ids(ticket_text):
         if "PASS" not in evidence.get(check_id, set()):
@@ -103,7 +131,7 @@ def check(ticket_text, return_text, actual_files=None, base_dir=None):
 
 def _actual_files(repo, return_text):
     _, values = _fields(return_text)
-    identity = dict(re.findall(r"\b(branch|base|head)=(\S+)", values.get("Identity", "")))
+    identity = dict(IDENTITY_FIELD.findall(values.get("Identity", "")))
     if "base" not in identity or "head" not in identity:
         raise ValueError("Identity lacks base= or head=")
     result = subprocess.run(
@@ -112,6 +140,36 @@ def _actual_files(repo, return_text):
     if result.returncode:
         raise ValueError(result.stderr.decode("utf-8", "replace").strip() or "git diff failed")
     return [path for path in result.stdout.decode("utf-8").split("\0") if path]
+
+
+def _dispatch_mismatch(ticket_path, report_text):
+    """Compare the Return Identity with the recorded dispatch event, if any.
+
+    Fail closed only when a dispatched event exists and disagrees; with no
+    event log the board `accept` flow enforces the full chain instead."""
+    wp = Path(ticket_path).stem
+    events_path = Path(ticket_path).resolve().parent.parent / "events.jsonl"
+    if not events_path.is_file():
+        return []
+    dispatched = None
+    for line in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "dispatched" \
+                and event.get("wp") == wp:
+            dispatched = event
+    if not dispatched:
+        return []
+    _, values = _fields(report_text)
+    ident = dict(IDENTITY_FIELD.findall(values.get("Identity", "")))
+    return [f"{key}: dispatch={dispatched[key]} return={ident[key]}"
+            for key in ("branch", "base")
+            if dispatched.get(key) and ident.get(key) and dispatched[key] != ident[key]]
 
 
 def main(argv=None):
@@ -127,6 +185,11 @@ def main(argv=None):
         pass
     ticket = Path(args.ticket).read_text(encoding="utf-8")
     report = Path(args.return_file).read_text(encoding="utf-8")
+    mismatch = _dispatch_mismatch(args.ticket, report)
+    if mismatch:
+        print("REJECT")
+        print("IDENTITY: differs from the recorded dispatch - " + "; ".join(mismatch))
+        return 1
     actual = None
     if args.repo:
         try:

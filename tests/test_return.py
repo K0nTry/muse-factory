@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -70,7 +71,10 @@ def test_canonical_rejects_unnamed_gsd_core():
 
 
 def test_non_canonical_keeps_skills_behavior():
-    assert check(TICKET, GOOD.replace("gsd=core", "gsd=lite")) == ("ACCEPT", [])
+    # Phase 1 (B5): gsd=lite is rejected in the builder lane regardless of Rules.
+    verdict, reasons = check(TICKET, GOOD.replace("gsd=core", "gsd=lite"))
+    assert verdict == "REJECT"
+    assert reasons == ["GSD-lite forbidden: lane stop"]
 
 
 def test_missing_field():
@@ -212,5 +216,67 @@ def test_identity_revisions_not_from_notes(tmp_path):
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         code = main([str(ticket), str(report), "--repo", str(repo)])
+    assert code == 0
+    assert "ACCEPT" in output.getvalue()
+
+
+FULL_TICKET = '\n'.join([
+    '# WP-00: example', 'Goal: the gate exits 0', 'Milestone: M1', 'Lane: builder',
+    'May touch:', '- scripts/return_check.py', '- tests/test_return.py',
+    'Checks:', '- C-01: the gate exits 0',
+    'Gate: python -m pytest -q tests/test_core.py', '']) + '\n'
+
+
+def test_changed_rules_rejected():
+    rules = canonical_rules().splitlines()
+    idx = next(i for i, l in enumerate(rules) if l.startswith('Load skills:'))
+    ticket = (FULL_TICKET + '\n'.join(rules) + '\n').replace(rules[idx], rules[idx] + '.')
+    verdict, reasons = check(ticket, GOOD.replace("gsd=core", "gsd=core:gsd-fast"))
+    assert verdict == "REJECT"
+    assert any("RULES" in r for r in reasons)
+
+
+def test_degenerate_identity_rejected():
+    report = GOOD.replace("base=" + "1" * 40, "base=HEAD").replace("head=" + "2" * 40, "head=HEAD")
+    verdict, reasons = check(TICKET, report)
+    assert verdict == "REJECT"
+    assert any("degenerate" in r for r in reasons)
+
+
+def test_gate_block_needs_single_exit_zero():
+    verdict, reasons = check(TICKET, GOOD.replace(
+        "exit=0\n4 passed in 0.20s",
+        "exit=1\n3 failed in 1.20s\nexit=0\n1 passed in 0.30s"))
+    assert verdict == "REJECT"
+    assert any("Gate block" in r for r in reasons)
+    verdict, reasons = check(TICKET, GOOD.replace(
+        "- C-01: PASS python -m pytest -q tests/test_core.py exit=0",
+        "- C-01: PASS python -m pytest -q tests/test_core.py exit=1"))
+    assert verdict == "REJECT"
+    assert any("PASS with exit=1" in r for r in reasons)
+
+
+def test_identity_must_match_dispatch(tmp_path):
+    job = tmp_path / "job"
+    (job / "tickets").mkdir(parents=True)
+    ticket = job / "tickets" / "WP-00.md"
+    ticket.write_text(TICKET, encoding="utf-8")
+    report = tmp_path / "return.md"
+    report.write_text(GOOD, encoding="utf-8")
+    events = job / "events.jsonl"
+    events.write_text(json.dumps({"type": "dispatched", "wp": "WP-00",
+                                  "branch": "work/other", "base": "9" * 40}) + "\n",
+                      encoding="utf-8")
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        code = main([str(ticket), str(report)])
+    assert code == 1
+    assert "IDENTITY" in output.getvalue()
+    events.write_text(json.dumps({"type": "dispatched", "wp": "WP-00",
+                                  "branch": "work/factory-v1", "base": "1" * 40}) + "\n",
+                      encoding="utf-8")
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        code = main([str(ticket), str(report)])
     assert code == 0
     assert "ACCEPT" in output.getvalue()
