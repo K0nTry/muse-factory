@@ -253,7 +253,9 @@ def _classify_thread_event(path):
 
     status = status.strip().lower()
     markers = re.sub(r"[-_\s]+", " ", text.lower()).strip()
-    if pending_count or status in ("question", "pending-question"):
+    if event.get("pending_approval") and status not in _TERMINAL_STATUSES:
+        classification = "APPROVAL_PARKED"
+    elif pending_count or status in ("question", "pending-question"):
         if (status and status in _TERMINAL_STATUSES) or _FAILURE_RE.search(markers) \
                 or _USAGE_RE.search(markers) or _BLOCKED_RE.search(markers):
             classification = "UNCLEAR"
@@ -560,6 +562,8 @@ def _watch_db(args):
 TICK_QUIET_SEC = 300
 TICK_LONG_COMMAND_SEC = 900  # declared long command: the 15-min bound
 RECOVERY_BOUND_SEC = 24 * 60 * 60  # 24 minutes, ticket WP-08
+APPROVAL_PARK_BOUND_SEC = 60  # approval-parked lane: interrupt within 60 s
+APPROVAL_PARK_RUNTIME = 'auto-accept-edits'  # a runtime that cannot ask
 _KNOWN_PROVIDER_MODELS = {
     'opencode': ['opencode/qwen3-coder-free', 'opencode/iceman-free', 'opencode/muse-ember-1.1-free'],
     'nvidia': ['nvidia/qwen/qwen4-35b-a3b', 'nvidia/stepfun-ai/step-5-preview'],
@@ -692,6 +696,46 @@ def recovery_plan(events, wp, now_ts=None, bound_sec=RECOVERY_BOUND_SEC):
     if exceeded and dup:
         base.update({'action': 'stop', 'failure_card': True})
     return base
+
+
+def approval_park_plan(parked_since_ts, now_ts, restarts=0, duplicate_parked=False,
+                       bound_sec=APPROVAL_PARK_BOUND_SEC, interrupted=False):
+    """Pure plan for a lane parked on a T3 approval card.
+
+    A restart re-runs the same tool call and shows a second card, so it is
+    never allowed: interrupt at first sight, then duplicate on a runtime that
+    cannot ask; if the duplicate parks too, stop with a Failure Card.
+    """
+    age = now_ts - parked_since_ts
+    plan = {'action': 'interrupt', 'restart_allowed': False,
+            'exceeded_bound': age > bound_sec, 'failure_card': False,
+            'runtime': '', 'restart_count': restarts, 'bound_sec': bound_sec}
+    if duplicate_parked:
+        plan.update(action='stop', failure_card=True)
+    elif interrupted:
+        plan.update(action='duplicate', runtime=APPROVAL_PARK_RUNTIME)
+    return plan
+
+
+def _approval_parked_plans(events, now_ts):
+    """{wp: plan} for each wp that has an approval_parked event still needing action."""
+    plans = {}
+    for wp in sorted({ev.get('wp') for ev in events if ev.get('type') == 'approval_parked' and ev.get('wp')}):
+        wp_events = [ev for ev in events if ev.get('wp') == wp]
+        parked = [i for i, ev in enumerate(wp_events) if ev.get('type') == 'approval_parked']
+        dup = [i for i, ev in enumerate(wp_events) if ev.get('type') == 'duplicate_opened']
+        first_dup = dup[0] if dup else None
+        duplicate_parked = first_dup is not None and any(i > first_dup for i in parked)
+        last = parked[-1]
+        interrupted = any(ev.get('type') == 'interrupted' for ev in wp_events[last:])
+        if not interrupted and first_dup is not None and not duplicate_parked:
+            continue  # a duplicate is running and has not parked: nothing to plan
+        dt = heartbeat.stamp_time(wp_events[last].get('ts'))
+        since = dt.timestamp() if dt is not None else now_ts
+        plans[wp] = approval_park_plan(since, now_ts, restarts=_restart_count(events, wp),
+                                       duplicate_parked=duplicate_parked,
+                                       interrupted=interrupted or (first_dup is not None and not duplicate_parked))
+    return plans
 
 
 def _tick_iso():
@@ -836,6 +880,7 @@ def _tick(args):
     wps = _open_rounds(events)
     db_path = Path(args.db or DEFAULT_DB).expanduser()
     db_active = _db_active(db_path, quiet_sec, now)
+    parked_plans = _approval_parked_plans(events, now)
     quiet_wps = []
     if wps and not db_active:
         if db_active is None:
@@ -854,12 +899,24 @@ def _tick(args):
                 return 2
             # WP-08: surface recovery-ready message for each quiet lane.
             for wp in quiet_wps:
+                if wp in parked_plans:
+                    continue  # approval-parked: never a restart message
                 lane_id = ''
                 for ev in events:
                     if ev.get('wp') == wp and ev.get('type') == 'dispatched':
                         lane_id = ev.get('thread_id') or ev.get('lane_id') or lane_id
                 plan = recovery_plan(store.read_events(jobdir), wp, now_ts=now)
                 print(f"MESSAGE muse lane={lane_id or wp} wp={wp} action={plan['action']} ready=1")
+    # Approval card parked: interrupt at first sight, never restart, no quiet wait.
+    for wp, plan in parked_plans.items():
+        lane_id = ''
+        for ev in events:
+            if ev.get('wp') == wp and ev.get('type') == 'dispatched':
+                lane_id = ev.get('thread_id') or ev.get('lane_id') or lane_id
+        extra = f" runtime={plan['runtime']}" if plan['runtime'] else ''
+        print(f"MESSAGE muse lane={lane_id or wp} wp={wp} action={plan['action']}{extra} "
+              f"exceeded_bound={int(plan['exceeded_bound'])} failure_card={int(plan['failure_card'])} "
+              f"reason=approval-parked ready=1")
     cooling = sum(1 for ev in events if ev.get('type') == 'usage_hit')
     _save_state(jobdir / 'tick.state',
                 {'ts': _tick_iso(), 'lanes': len(wps), 'quiet': len(quiet_wps),
