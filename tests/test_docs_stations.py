@@ -38,3 +38,9 @@ def test_no_model_value_from_config():
         text = doc.read_text(encoding="utf-8").lower()
         for value in values:
             assert value.lower() not in text, f"{value} appears in {doc.name}"
+
+
+def test_s6_gsd_mandatory_execution_only():
+    text = DOC.read_text(encoding="utf-8")
+    assert "mandatory execution-only" in text
+    assert "cut/keep" not in text

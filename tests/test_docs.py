@@ -264,3 +264,48 @@ def test_role_identity_fence_in_first_nonempty_lines():
         head = '\n'.join(lines[:6])
         for phrase in phrases:
             assert phrase in head, f'{name}: {phrase}'
+
+
+GATE_SCOPE = ('core/', 'docs/', 'AGENTS.md', 'TRUST.md', 'skills/',
+              'adapter/config.example.yaml')
+
+
+def _scope_files():
+    files = []
+    for item in GATE_SCOPE:
+        path = ROOT / item
+        if path.is_dir():
+            files.extend(sorted(p for p in path.rglob('*') if p.is_file()))
+        elif path.is_file():
+            files.append(path)
+    return files
+
+
+def test_no_probe_first_or_cut_keep_in_scope():
+    hits = [str(f.relative_to(ROOT)) for f in _scope_files()
+            if 'probe-first' in f.read_text(encoding='utf-8')
+            or 'cut/keep' in f.read_text(encoding='utf-8')]
+    assert not hits, 'contradicting phrases remain: ' + ', '.join(hits)
+
+
+def test_locks_registry():
+    locks = ROOT / 'core' / 'locks.md'
+    assert locks.exists()
+    low = locks.read_text(encoding='utf-8').lower()
+    for phrase in ('free-only', 'ember', 'qwen', '2 attempts', 'step-12',
+                   'never a builder harness', 'mandatory execution-only'):
+        assert phrase in low, phrase
+
+
+def test_config_gsd_mandatory_and_orchestrator_ember():
+    text = (ROOT / 'adapter' / 'config.example.yaml').read_text(encoding='utf-8')
+    assert 'gsd: mandatory-execution-only' in text
+    assert 'model: muse-ember-1.1-free' in text
+    assert 'skill: fable-loop' in text
+    assert 'probe-first' not in text
+
+
+def test_flow_gsd_home_unchanged_and_no_serial_dispatch():
+    text = (ROOT / 'core' / 'flow.md').read_text(encoding='utf-8')
+    assert '`%USERPROFILE%\\.gsd` unchanged' in text
+    assert 'one package at a time' not in text

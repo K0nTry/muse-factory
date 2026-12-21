@@ -11,6 +11,9 @@ def test_repo_policy_values():
     assert 'paid_requires_approval' not in policy
     assert policy['single_lane_models'] == ['qwen']
     assert policy['forbidden_builder_harnesses'] == ['pi']
+    assert policy['free_models'] == [
+        'nvidia/qwen/qwen4-35b-a3b', 'opencode/muse-ember-1.1-free',
+        'opencode/qwen3-coder-free', 'openrouter/qwen/qwen3-coder:free']
     assert policy['max_concurrent_paid'] == 1
     assert policy['max_attempts'] == 2
     assert policy['usage_guard_block_stops_paid'] is True
