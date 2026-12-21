@@ -436,6 +436,9 @@ def main(argv=None):
     mode.add_argument("--classify", metavar="EVENT_JSON", help="classify one thread event; use - for stdin")
     mode.add_argument("--tick", metavar="JOBDIR",
                       help="WP-07 short supervision tick over a job dir; one pass, then end")
+    mode.add_argument("--recover", metavar="JOBDIR",
+                      help="WP-08 recovery decision for one wp; prints one RECOVERY line")
+    ap.add_argument("--wp", metavar="WP", help="with --recover: wp id to evaluate")
     ap.add_argument("--t3-file", metavar="PATH",
                     help="with --tick: recorded `t3 thread show` output to compare with the last tick")
     ap.add_argument("--quiet-sec", type=float, default=TICK_QUIET_SEC, metavar="N",
@@ -454,6 +457,14 @@ def main(argv=None):
                 or args.tick is not None):
             ap.error("--skills cannot be combined with --readback, --classify, --thread or --tick")
         return _skills_proof(args)
+    if args.recover is not None:
+        if (args.readback or args.classify is not None or args.thread is not None
+                or args.tick is not None or args.once or args.state_file or args.sessions
+                or args.ticket or args.t3_evidence or args.enforce):
+            ap.error("--recover cannot be combined with other modes")
+        if not args.wp:
+            ap.error("--recover requires --wp")
+        return _recover(args)
     if args.tick is not None:
         if (args.readback or args.classify is not None or args.thread is not None
                 or args.once or args.state_file or args.sessions or args.ticket
@@ -548,6 +559,139 @@ def _watch_db(args):
 
 TICK_QUIET_SEC = 300
 TICK_LONG_COMMAND_SEC = 900  # declared long command: the 15-min bound
+RECOVERY_BOUND_SEC = 24 * 60 * 60  # 24 minutes, ticket WP-08
+_KNOWN_PROVIDER_MODELS = {
+    'opencode': ['opencode/qwen3-coder-free', 'opencode/iceman-free', 'opencode/muse-ember-1.1-free'],
+    'nvidia': ['nvidia/qwen/qwen4-35b-a3b', 'nvidia/stepfun-ai/step-5-preview'],
+    'openrouter': ['openrouter/qwen/qwen3-coder:free'],
+}
+
+
+def _provider_of_model(model):
+    name = str(model or '').strip().lower()
+    return name.split('/', 1)[0] if '/' in name else ''
+
+
+def _is_ember(events, wp):
+    for ev in events:
+        if ev.get('wp') != wp:
+            continue
+        if ev.get('type') == 'dispatched':
+            model = str(ev.get('model') or '').lower()
+            lane = str(ev.get('lane') or '').lower()
+            role = str(ev.get('role') or '').lower()
+            owner = str(ev.get('owner') or '').lower()
+            if 'ember' in model or lane == 'orchestrator' or role == 'orchestrator' or owner == 'ember':
+                return True
+    return False
+
+
+def _is_pi_or_checker(events, wp):
+    for ev in events:
+        if ev.get('wp') != wp or ev.get('type') != 'dispatched':
+            continue
+        lane = str(ev.get('lane') or '').lower()
+        role = str(ev.get('role') or '').lower()
+        harness = str(ev.get('harness') or '').lower()
+        if lane in ('pi', 'checker') or role in ('pi', 'checker') or harness == 'pi':
+            return True
+    return False
+
+
+def _last_dispatched_model(events, wp):
+    model = ''
+    for ev in events:
+        if ev.get('wp') == wp and ev.get('type') == 'dispatched':
+            model = str(ev.get('model') or '')
+    return model
+
+
+def _restart_count(events, wp):
+    return sum(1 for ev in events if ev.get('wp') == wp and ev.get('type') == 'restart')
+
+
+def _duplicate_opened(events, wp):
+    return any(ev.get('wp') == wp and ev.get('type') == 'duplicate_opened' for ev in events)
+
+
+def _pick_other_provider(model, ember=False):
+    cur = _provider_of_model(model)
+    if ember:
+        return cur, model
+    for prov, models in _KNOWN_PROVIDER_MODELS.items():
+        if prov == cur:
+            continue
+        for cand in models:
+            if 'ember' in cand.lower():
+                continue
+            return prov, cand
+    for prov, models in _KNOWN_PROVIDER_MODELS.items():
+        if prov != cur:
+            continue
+        for cand in models:
+            if cand.lower() != str(model or '').lower():
+                return prov, cand
+    return cur, model
+
+
+def recovery_plan(events, wp, now_ts=None, bound_sec=RECOVERY_BOUND_SEC):
+    """Pure recovery decision for one wp.
+
+    Actions: none | restart | wait | duplicate | new_thread_same_role | stop.
+    Never duplicates Ember. Bound is measured from the first quiet event.
+    """
+    if now_ts is None:
+        now_ts = time.time()
+    if isinstance(now_ts, datetime):
+        now_ts = now_ts.timestamp()
+    wp_events = [ev for ev in events if ev.get('wp') == wp]
+    quiets = [ev for ev in wp_events if ev.get('type') == 'quiet']
+    restarts = [ev for ev in wp_events if ev.get('type') == 'restart']
+    dup = _duplicate_opened(wp_events, wp)
+    model = _last_dispatched_model(wp_events, wp)
+    provider = _provider_of_model(model)
+    ember = _is_ember(wp_events, wp)
+    pi_checker = _is_pi_or_checker(wp_events, wp)
+    first_quiet_ts = None
+    if quiets:
+        dt = heartbeat.stamp_time(quiets[0].get('ts'))
+        if dt is not None:
+            first_quiet_ts = dt.timestamp()
+    age = (now_ts - first_quiet_ts) if first_quiet_ts is not None else 0
+    exceeded = bool(first_quiet_ts is not None and age > bound_sec)
+    base = {
+        'wp': wp, 'action': 'none', 'ember': ember, 'pi_checker': pi_checker,
+        'quiet_count': len(quiets), 'restart_count': len(restarts),
+        'duplicate': False, 'other_provider': False,
+        'provider': provider, 'model': model,
+        'exceeded_bound': exceeded, 'failure_card': False,
+        'bound_sec': bound_sec,
+    }
+    if not quiets:
+        return base
+    if dup and len(quiets) >= 3:
+        base.update({'action': 'stop', 'failure_card': True,
+                     'exceeded_bound': exceeded or True})
+        return base
+    if len(restarts) == 0:
+        base['action'] = 'restart'
+        return base
+    if len(quiets) < 2:
+        base['action'] = 'wait'
+        return base
+    if ember:
+        base.update({'action': 'new_thread_same_role', 'duplicate': False,
+                     'other_provider': False})
+        return base
+    other_provider, other_model = _pick_other_provider(model, ember=False)
+    base.update({
+        'action': 'duplicate', 'duplicate': True,
+        'other_provider': other_provider != provider,
+        'provider': other_provider, 'model': other_model,
+    })
+    if exceeded and dup:
+        base.update({'action': 'stop', 'failure_card': True})
+    return base
 
 
 def _tick_iso():
@@ -636,6 +780,42 @@ def _pi_leg(jobdir, t3_file):
     return verdict
 
 
+def _recover(args):
+    jobdir = Path(args.recover).expanduser()
+    if not jobdir.is_dir():
+        print(f'error: job dir missing: {jobdir}', file=sys.stderr)
+        return 2
+    try:
+        events = store.read_events(jobdir)
+    except (OSError, ValueError) as exc:
+        print(f'RECOVERY ERROR events log: {exc}', file=sys.stderr)
+        return 2
+    plan = recovery_plan(events, args.wp, now_ts=time.time())
+    # lane id from last dispatch
+    lane_id = ''
+    for ev in events:
+        if ev.get('wp') == args.wp and ev.get('type') == 'dispatched':
+            lane_id = ev.get('thread_id') or ev.get('lane_id') or lane_id
+    msg = (f"RECOVERY wp={plan['wp']} action={plan['action']} lane={lane_id or '-'} "
+           f"quiet={plan['quiet_count']} restarts={plan['restart_count']} "
+           f"ember={'true' if plan['ember'] else 'false'} "
+           f"duplicate={'true' if plan['duplicate'] else 'false'} "
+           f"other_provider={'true' if plan['other_provider'] else 'false'} "
+           f"provider={plan['provider'] or '-'} model={plan['model'] or '-'} "
+           f"exceeded_bound={'true' if plan['exceeded_bound'] else 'false'} "
+           f"failure_card={'true' if plan['failure_card'] else 'false'}")
+    print(msg)
+    if plan['action'] == 'restart':
+        print(f"MESSAGE muse lane={lane_id or args.wp} ready=restart-needed (one restart, t3_thread_send mode restart)")
+    elif plan['action'] == 'duplicate':
+        print(f"MESSAGE muse lane={lane_id or args.wp} ready=duplicate-needed provider={plan['provider']} model={plan['model']}")
+    elif plan['action'] == 'new_thread_same_role':
+        print(f"MESSAGE muse lane={lane_id or args.wp} ready=new-thread-same-role (Ember never duplicated)")
+    elif plan['action'] == 'stop':
+        print(f"MESSAGE muse lane={lane_id or args.wp} ready=stop-failure-card")
+    return 0
+
+
 def _tick(args):
     jobdir = Path(args.tick).expanduser()
     if not jobdir.is_dir():
@@ -672,6 +852,14 @@ def _tick(args):
             except OSError as exc:
                 print(f'TICK ERROR cannot write quiet event: {exc}', file=sys.stderr)
                 return 2
+            # WP-08: surface recovery-ready message for each quiet lane.
+            for wp in quiet_wps:
+                lane_id = ''
+                for ev in events:
+                    if ev.get('wp') == wp and ev.get('type') == 'dispatched':
+                        lane_id = ev.get('thread_id') or ev.get('lane_id') or lane_id
+                plan = recovery_plan(store.read_events(jobdir), wp, now_ts=now)
+                print(f"MESSAGE muse lane={lane_id or wp} wp={wp} action={plan['action']} ready=1")
     cooling = sum(1 for ev in events if ev.get('type') == 'usage_hit')
     _save_state(jobdir / 'tick.state',
                 {'ts': _tick_iso(), 'lanes': len(wps), 'quiet': len(quiet_wps),
