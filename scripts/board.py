@@ -5,7 +5,7 @@ accept: the ONLY path to DONE — mechanical proof of one package (dispatch
 event, git-derived refs, May-touch scope, Return, red-green Gate) recorded as
 hash-chained events under the per-job store lock.
 """
-import argparse, hashlib, json, re, subprocess, sys
+import argparse, hashlib, json, os, re, subprocess, sys
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
@@ -580,7 +580,15 @@ def _goal_precheck_error(jobdir):
     if not intent.read_bytes().strip():
         return 'INTENT.md empty'
     _lines, err = _goal_lines_and_error(jobdir)
-    return err
+    if err:
+        return err
+    requests = _intent_request_numbers(jobdir)
+    if requests:
+        covered = _plan_covered_numbers(jobdir)
+        uncovered = sorted(set(requests) - set(covered))
+        if uncovered:
+            return f'R{uncovered[0]} uncovered'
+    return None
 
 
 def compute_goal_hash(jobdir):
@@ -606,17 +614,94 @@ def compute_plan_hash(jobdir):
 
 
 def _parse_confirmed_hashes(value):
-    """Parse 'goal=<sha> plan=<sha>' or legacy single '<sha>'."""
+    """Parse 'goal=<sha> plan=<sha> [locks=<sha>]' or legacy single '<sha>'."""
     v = str(value or '').strip()
     if not v:
-        return '', ''
+        return '', '', ''
     m_goal = re.search(r'\bgoal=([0-9a-f]{64})\b', v)
     m_plan = re.search(r'\bplan=([0-9a-f]{64})\b', v)
+    m_locks = re.search(r'\blocks=([0-9a-f]{64})\b', v)
     if m_goal or m_plan:
-        return (m_goal.group(1) if m_goal else ''), (m_plan.group(1) if m_plan else '')
+        return ((m_goal.group(1) if m_goal else ''),
+                (m_plan.group(1) if m_plan else ''),
+                (m_locks.group(1) if m_locks else ''))
     if re.fullmatch(r'[0-9a-f]{64}', v):
-        return v, ''  # legacy single goal hash
-    return '', ''
+        return v, '', ''  # legacy single goal hash
+    return '', '', ''
+
+
+R_LINE_RE = re.compile(r'^\s*(?:[-*+]|\d+[.)])?\s*R(\d+)\s*:')
+LOCK_APPROVAL_RE = re.compile(r'lock(?:s)?\s+change\s+approved\s*:\s*\S', re.I)
+LOCKS_ENV = 'FACTORY_LOCKS_PATH'
+LOCK_CHANGE_ERROR = ('lock change: core/locks.md differs from the confirmed state and '
+                     'no owner words approve it (record "Lock change approved: '
+                     '<verbatim words>" in INTENT.md or GOAL-REQUEST.md)')
+
+
+def _locks_path():
+    override = os.environ.get(LOCKS_ENV)
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parent.parent / 'core' / 'locks.md'
+
+
+def _locks_hash():
+    path = _locks_path()
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ''
+
+
+def _intent_request_numbers(jobdir):
+    """R-numbers from INTENT lines of the form 'R<n>: <verbatim words>'."""
+    intent = Path(jobdir) / 'INTENT.md'
+    if not intent.is_file():
+        return []
+    numbers = []
+    for line in intent.read_text(encoding='utf-8', errors='replace').splitlines():
+        if line.strip().startswith('<'):
+            continue
+        m = R_LINE_RE.match(line)
+        if m:
+            numbers.append(int(m.group(1)))
+    return numbers
+
+
+def _plan_covered_numbers(jobdir):
+    """R-numbers declared on the PLAN top-level 'Covers requests:' line."""
+    plan_path = Path(jobdir) / 'PLAN.md'
+    if not plan_path.is_file():
+        return []
+    lines = plan_path.read_text(encoding='utf-8', errors='replace').splitlines()
+    head_idx = next((i for i, raw in enumerate(lines)
+                     if re.match(r'^#{1,4}\s*(WP-\d+)\b', raw.strip())), None)
+    top = lines[:head_idx] if head_idx is not None else lines
+    for raw in top:
+        stripped = raw.strip()
+        if stripped.startswith('Covers requests:'):
+            return {int(n) for n in re.findall(r'\bR(\d+)\b', stripped)}
+    return set()
+
+
+def _lock_change_approved(jobdir):
+    """Owner words approving a lock change, recorded by Muse in either file."""
+    for name in ('GOAL-REQUEST.md', 'INTENT.md'):
+        path = Path(jobdir) / name
+        if path.is_file() and LOCK_APPROVAL_RE.search(
+                path.read_text(encoding='utf-8', errors='replace')):
+            return True
+    return False
+
+
+def _recorded_locks_hash(jobdir):
+    state = Path(jobdir) / 'STATE.md'
+    if not state.is_file():
+        return ''
+    for line in state.read_text(encoding='utf-8', errors='replace').splitlines():
+        stripped = line.strip()
+        if stripped.startswith('Goal confirmed hash:'):
+            _goal, _plan, locks = _parse_confirmed_hashes(
+                stripped[len('Goal confirmed hash:'):])
+            return locks
+    return ''
 
 
 def _parse_confirmed_by(value, raw_line=''):
@@ -655,7 +740,8 @@ def goal_gate_error(jobdir):
         return 'STATE.md lacks Goal confirmed hash'
     if not values.get('Goal confirmed at'):
         return 'STATE.md lacks Goal confirmed at'
-    goal_hash, plan_hash = _parse_confirmed_hashes(values.get('Goal confirmed hash'))
+    goal_hash, plan_hash, locks_hash = _parse_confirmed_hashes(
+        values.get('Goal confirmed hash'))
     if not goal_hash:
         return 'STATE.md lacks Goal confirmed hash'
     try:
@@ -675,6 +761,12 @@ def goal_gate_error(jobdir):
             return ('plan drift: PLAN changed after goal confirmation (scope/frozen/'
                     'gate/checks or other plan content). Muse must run confirm-goal '
                     'again; the owner is not asked unless the goal itself changed.')
+    # WP-04: the confirmed state binds the locks registry hash; a change after
+    # confirmation refuses without the owner's own words (legacy: no token, skip).
+    if locks_hash:
+        current_locks = _locks_hash()
+        if locks_hash != current_locks and not _lock_change_approved(job):
+            return LOCK_CHANGE_ERROR
     return None
 
 
@@ -1149,10 +1241,19 @@ def cmd_confirm_goal(args):
     if err:
         print(f'GOAL GATE: {err}', file=sys.stderr)
         return 2
+    # WP-04: a locks.md change since the recorded confirmation refuses unless
+    # the owner's words approve it (legacy STATE without a locks token: skip).
+    recorded_locks = _recorded_locks_hash(job)
+    current_locks = _locks_hash()
+    if recorded_locks and recorded_locks != current_locks \
+            and not _lock_change_approved(job):
+        print(f'GOAL GATE: {LOCK_CHANGE_ERROR}', file=sys.stderr)
+        return 2
     goal_digest = compute_goal_hash(job)
     plan_digest = compute_plan_hash(job)
     by = str(getattr(args, 'by', None) or 'muse').strip() or 'muse'
-    hash_line = f'Goal confirmed hash: goal={goal_digest} plan={plan_digest}'
+    hash_line = (f'Goal confirmed hash: goal={goal_digest} plan={plan_digest} '
+                 f'locks={current_locks}')
     at_line = f'Goal confirmed at: {now_iso()} declared by {by}'
     # keep legacy by-line for backward readers, but default stays muse
     by_line = f'Goal confirmed by: {by}'
