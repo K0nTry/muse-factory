@@ -1478,6 +1478,7 @@ def cmd_report(args):
         wp = e.get('wp')
         if wp:
             by_wp.setdefault(wp, []).append(e)
+    lines, proven = [], []
     for r in parse_board(board_path):
         wp = r['wp']
         status, model, attempts = 'TODO', '-', 0
@@ -1509,9 +1510,26 @@ def cmd_report(args):
         duration = 'not measured'
         if len(stamps) >= 2 and stamps[0] != stamps[-1]:
             duration = f'{stamps[0]}..{stamps[-1]}'
-        print(f'{wp} status={status} model={model} attempts={attempts} '
-              f'failures={",".join(uniq) if uniq else "-"} '
-              f'duration={duration} cost=not measured')
+        proven.append(status == 'DONE')
+        lines.append(f'{wp} status={status} model={model} attempts={attempts} '
+                     f'failures={",".join(uniq) if uniq else "-"} '
+                     f'duration={duration} cost=not measured')
+    asked = []
+    intent = job / 'INTENT.md'
+    if intent.is_file():
+        asked = re.findall(r'^\s*(?:[-*]\s*)?R\d+[:.)]\s*(.+?)\s*$',
+                           intent.read_text(encoding='utf-8', errors='replace'), re.M)
+    n = len(proven)
+    pkg = [f'- package {i} of {n}' for i in range(1, n + 1)]
+    print('What was asked')
+    print('\n'.join(f'- {t}' for t in asked) or '- not recorded')
+    print('What is proven')
+    print('\n'.join(p for p, ok in zip(pkg, proven) if ok) or '- nothing yet')
+    print('What is pending')
+    print('\n'.join(p for p, ok in zip(pkg, proven) if not ok) or '- nothing')
+    print('Technical detail for the record:')
+    if lines:
+        print('\n'.join(lines))
     return 0
 
 
