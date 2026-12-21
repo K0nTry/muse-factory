@@ -2554,7 +2554,9 @@ def cmd_transition(args):
             print(f'error: {reason}', file=sys.stderr)
             return 1
         dc = _dispatch_count(job, args.wp)
-        if dc >= 2:
+        extra = sum(1 for e in _events(job) if e.get('type') == 'attempt_exception'
+                    and e.get('wp') == args.wp)
+        if dc >= 2 + extra:
             note = str(args.note or '')
             is_f9_f15 = bool(re.search(r'\b(F9|F15)\b', note))
             ticket_path = job / 'tickets' / f'{args.wp}.md'
@@ -2566,7 +2568,7 @@ def cmd_transition(args):
             has_reissue = any(e.get('type') == 'reissue' and e.get('wp') == args.wp
                               for e in _events(job))
             if not (is_f9_f15 and changed and note.strip() and not has_reissue):
-                print(f'error: dispatch cap reached for {args.wp} ({dc}/2); '
+                print(f'error: dispatch cap reached for {args.wp} ({dc}/{2 + extra}); '
                       f'third dispatch refused (reissue requires F9/F15 reason, '
                       f'changed ticket, and is allowed once)', file=sys.stderr)
                 return 1
@@ -2607,6 +2609,8 @@ def cmd_transition(args):
                 model = (ticket_fields(ticket_path.read_text(
                     encoding='utf-8', errors='replace')).get('Model') or '')
             dc = _dispatch_count(job, args.wp)
+            extra = sum(1 for e in _events(job) if e.get('type') == 'attempt_exception'
+                        and e.get('wp') == args.wp)
             ev = {
                 'type': 'dispatched', 'wp': args.wp,
                 'repo': toplevel or '', 'branch': branch or '',
@@ -2616,7 +2620,7 @@ def cmd_transition(args):
                 'model': model,
                 'ts': now_iso()}
             store.append(job, ev)
-            if dc >= 2:
+            if dc >= 2 + extra:
                 store.append(job, {'type': 'reissue', 'wp': args.wp,
                                    'reason': sanitize_cell(args.note or ''),
                                    'ticket': cur_hash, 'ts': now_iso()})
