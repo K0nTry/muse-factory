@@ -1771,6 +1771,66 @@ def _proof_repo(job, ev, scratch):
     return repo
 
 
+PLAN_TEMPLATE = (Path(__file__).resolve().parent.parent / 'optional' / 'pi'
+                 / 'templates' / 'plan-mode-fable.md')
+
+
+def cmd_plan_proof(args):
+    """Prove the PLAN was written through the plan template.
+
+    --record (right after the plan call): the prompt must contain the template
+    text; one hash-chained `plan_call` event keeps template/prompt/plan hashes
+    and the plan thread. Without --record: the template file and PLAN.md must
+    still hash as recorded. Exit 0 PLAN-CALL PROVEN; 1 MISMATCH; 2 error."""
+    job = Path(args.jobdir)
+    template = Path(args.template) if args.template else PLAN_TEMPLATE
+    plan = job / 'PLAN.md'
+    for path in (template, plan):
+        if not path.is_file():
+            print(f'error: missing: {path}', file=sys.stderr)
+            return 2
+    tamper = _refuse_tampered_log(job)
+    if tamper:
+        return tamper
+    sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+    now = {'template': sha(template), 'plan': sha(plan)}
+    if args.prompt:
+        if not Path(args.prompt).is_file():
+            print(f'error: missing: {args.prompt}', file=sys.stderr)
+            return 2
+        now['prompt'] = sha(args.prompt)
+    if args.record:
+        if not (args.prompt and args.thread):
+            print('error: --record needs --prompt and --thread', file=sys.stderr)
+            return 2
+        if (template.read_text(encoding='utf-8', errors='replace')
+                not in Path(args.prompt).read_text(encoding='utf-8', errors='replace')):
+            print('MISMATCH prompt does not contain the template text')
+            return 1
+        store.append(job, {'type': 'plan_call', 'template': now['template'],
+                           'prompt': now['prompt'], 'plan': now['plan'],
+                           'thread_id': args.thread, 'ts': now_iso()})
+        print(f"PLAN-CALL RECORDED template={now['template'][:12]} "
+              f"prompt={now['prompt'][:12]} plan={now['plan'][:12]} "
+              f'thread={args.thread}')
+        return 0
+    events = [e for e in _events(job) if e.get('type') == 'plan_call']
+    if not events:
+        print('error: no plan call recorded (run plan-proof --record)',
+              file=sys.stderr)
+        return 2
+    rec = events[-1]
+    bad = [f'{k} recorded={str(rec.get(k))[:12]} now={v[:12]}'
+           for k, v in now.items() if rec.get(k) != v]
+    if bad:
+        print('MISMATCH ' + '; '.join(bad))
+        return 1
+    print(f"PLAN-CALL PROVEN template={rec['template'][:12]} "
+          f"prompt={rec['prompt'][:12]} plan={rec['plan'][:12]} "
+          f"thread={rec.get('thread_id')}")
+    return 0
+
+
 def cmd_reconcile(args):
     job = Path(args.jobdir)
     board_path = job / 'BOARD.md'
@@ -2598,6 +2658,13 @@ def main(argv=None):
                        help='the only path to DONE: mechanical proof of one package')
     p.add_argument('jobdir')
     p.add_argument('wp')
+    p = sub.add_parser('plan-proof',
+                       help='prove the PLAN went through the plan template (hashes)')
+    p.add_argument('jobdir')
+    p.add_argument('--template', default=None)
+    p.add_argument('--prompt', default=None)
+    p.add_argument('--thread', default=None)
+    p.add_argument('--record', action='store_true')
     p = sub.add_parser('dispatch',
                        help='the door: worktree + T3 thread + fence + predispatch ALLOW')
     p.add_argument('jobdir')
@@ -2633,6 +2700,8 @@ def main(argv=None):
         return cmd_report(args)
     if args.command == 'accept':
         return cmd_accept(args)
+    if args.command == 'plan-proof':
+        return cmd_plan_proof(args)
     if args.command == 'dispatch':
         return cmd_dispatch(args)
     return cmd_transition(args)
