@@ -20,4 +20,5 @@
 | F16 | Duplicate watcher / 3 failed reads | Keep the single watcher; after `WATCH_READ_FAILED` restart once, then stop to Muse |
 | F17 | Owner asked again for access already granted | Use `docs/access.md` grants; never re-ask |
 | F18 | Below-bar work presented as progress | Muse judges the whole result against the bar; below bar = NOT DONE |
+| F19 | Builder lane stuck (quiet) | Quiet -> Muse restart once (t3_thread_send mode restart, never same tool again). Second quiet -> duplicate lane on another provider (new thread; T3 cannot widen). Ember never duplicated (restart then new Ember thread from STATE). Pi/checker: restart then new thread on another free model. If Muse silent by next tick, duplicate opens without her. Duplicate also sticks -> STOP with Failure Card, Muse fixes ticket once. No automatic owner approval. Bound 24 min from first quiet. |
 | F0 | Anything not in this table | Stop; Muse records it as a new lesson (lesson-route) before any fix |
