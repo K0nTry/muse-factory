@@ -12,6 +12,21 @@ dedup survives restarts; corrupt/unreadable file warns and starts empty.
 --skills SESSION: prove GSD load from one session — a GSD skill file read in
 the session prints `GSD PROVEN skill=gsd-... path=...` exit 0, else
 `GSD MISSING session=...` exit 1 (db errors stay exit 2).
+--tick JOBDIR: WP-07 short supervision tick — one pass, then end; NEVER
+calls a model; writes only predetermined actions (one `quiet` event per open
+round plus <jobdir>/tick.state). Quiet rule: an open round (dispatched with
+no accepted/rejected after) + nothing new in events.jsonl for --quiet-sec
+(default 300) + no OpenCode session actively updated inside the window ->
+append one `quiet` event per open wp, once per quiet episode (a new event
+resets the episode). Bound: 11 min = 5 silence + up to 5 to the next tick
++ 1 run; a lane declaring a long command may raise --quiet-sec to 900
+(15 min). OpenCode leg reads the local db as --once does; a missing or
+unusable db warns and the event rule alone judges. Pi leg compares the
+recorded `t3 thread show` output (--t3-file PATH) between two ticks via
+<jobdir>/t3_last.txt — recorded inputs/outputs, never a live T3 call.
+Prints `TICK ok lanes=<open rounds> quiet=<events written> cooling=
+<usage_hit events> pi=<unchanged|changed|unobserved>`; exit 0. Missing
+jobdir or tampered events log -> exit 2.
 """
 import argparse
 import errno
@@ -25,8 +40,11 @@ import tempfile
 import time
 from collections.abc import Mapping
 from contextlib import ExitStack
+from datetime import datetime, timezone
 from pathlib import Path
 
+import heartbeat
+import store
 from ticket_lint import ticket_fields
 
 DEFAULT_DB = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
@@ -416,6 +434,13 @@ def main(argv=None):
     mode.add_argument("--readback", action="store_true", help="compare T3 lane evidence once")
     ap.add_argument("--ticket", metavar="PATH", help="ticket declaring the expected harness, model and effort")
     mode.add_argument("--classify", metavar="EVENT_JSON", help="classify one thread event; use - for stdin")
+    mode.add_argument("--tick", metavar="JOBDIR",
+                      help="WP-07 short supervision tick over a job dir; one pass, then end")
+    ap.add_argument("--t3-file", metavar="PATH",
+                    help="with --tick: recorded `t3 thread show` output to compare with the last tick")
+    ap.add_argument("--quiet-sec", type=float, default=TICK_QUIET_SEC, metavar="N",
+                    help=f"with --tick: silence window seconds (default {TICK_QUIET_SEC}; "
+                         f"declared long command up to {TICK_LONG_COMMAND_SEC})")
     ap.add_argument("--skills", metavar="SESSION",
                     help="prove GSD load from one session: GSD PROVEN (exit 0) or GSD MISSING (exit 1)")
     ap.add_argument("--thread", metavar="ID", help="T3 thread for lane readback or exclusive polling")
@@ -425,9 +450,19 @@ def main(argv=None):
     if args.skills is not None:
         if not args.skills.strip():
             ap.error("--skills requires a session id")
-        if args.readback or args.classify is not None or args.thread is not None:
-            ap.error("--skills cannot be combined with --readback, --classify or --thread")
+        if (args.readback or args.classify is not None or args.thread is not None
+                or args.tick is not None):
+            ap.error("--skills cannot be combined with --readback, --classify, --thread or --tick")
         return _skills_proof(args)
+    if args.tick is not None:
+        if (args.readback or args.classify is not None or args.thread is not None
+                or args.once or args.state_file or args.sessions or args.ticket
+                or args.t3_evidence or args.enforce):
+            ap.error("--tick cannot be combined with --readback, --classify, --thread, "
+                     "--once, --state-file, --session, --ticket, --t3-evidence or --enforce")
+        if args.quiet_sec <= 0:
+            ap.error("--quiet-sec must be > 0")
+        return _tick(args)
     if args.readback:
         if not (args.ticket and args.thread and args.t3_evidence):
             ap.error("--readback requires --ticket, --thread and --t3-evidence")
@@ -507,6 +542,142 @@ def _watch_db(args):
         return 0
     finally:
         conn.close()
+
+
+# --- WP-07: --tick, the five-minute supervision tick -------------------------
+
+TICK_QUIET_SEC = 300
+TICK_LONG_COMMAND_SEC = 900  # declared long command: the 15-min bound
+
+
+def _tick_iso():
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _open_rounds(events):
+    """wp ids with a dispatched event and no accepted/rejected after it."""
+    state = {}
+    for ev in events:
+        wp = ev.get('wp')
+        if not wp:
+            continue
+        if ev.get('type') == 'dispatched':
+            state[wp] = True
+        elif ev.get('type') in ('accepted', 'rejected'):
+            state[wp] = False
+    return sorted(wp for wp, is_open in state.items() if is_open)
+
+
+def _last_activity(events):
+    """Newest ts among non-quiet events; None when none parse."""
+    newest = None
+    for ev in events:
+        if ev.get('type') == 'quiet':
+            continue
+        dt = heartbeat.stamp_time(ev.get('ts'))
+        if dt is not None and (newest is None or dt > newest):
+            newest = dt
+    return newest
+
+
+def _quiet_episode_pending(events, wps):
+    """Open wps with no quiet event since the last non-quiet activity."""
+    anchor = _last_activity(events)
+    quieted = set()
+    for ev in events:
+        if ev.get('type') != 'quiet':
+            continue
+        if anchor is None:
+            quieted.add(ev.get('wp'))  # no activity anchor: any quiet covers it
+        else:
+            dt = heartbeat.stamp_time(ev.get('ts'))
+            if dt is not None and dt > anchor:
+                quieted.add(ev.get('wp'))
+    return [wp for wp in wps if wp not in quieted]
+
+
+def _db_active(db_path, quiet_sec, now_s):
+    """OpenCode leg: True/False when the local db shows an OpenCode session
+    actively running or asking, updated inside the quiet window; None when
+    the db is missing or unusable (the leg then does not judge)."""
+    if not db_path.is_file():
+        return None
+    try:
+        conn = _open(db_path)
+    except (sqlite3.Error, ValueError):
+        return None
+    try:
+        events = snapshot(conn, 50, None, quiet_sec, int(now_s * 1000))
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return any(state in ('RUNNING', 'PENDING-QUESTION')
+               for state, _sid, _title in events)
+
+
+def _pi_leg(jobdir, t3_file):
+    """Pi leg: compare the recorded `t3 thread show` output between two
+    ticks. Recorded inputs/outputs only — this tick never calls T3.
+    Returns 'unobserved' (no --t3-file), 'unchanged' or 'changed'."""
+    if t3_file is None:
+        return 'unobserved'
+    path = Path(t3_file).expanduser()
+    current = path.read_text(encoding='utf-8', errors='replace').strip()
+    last_path = Path(jobdir) / 't3_last.txt'
+    if last_path.is_file():
+        previous = last_path.read_text(encoding='utf-8', errors='replace').strip()
+        verdict = 'changed' if current != previous else 'unchanged'
+    else:
+        verdict = 'unobserved'  # first observation: no previous record
+    tmp = last_path.with_name(last_path.name + '.tmp')
+    tmp.write_text(current, encoding='utf-8')
+    os.replace(tmp, last_path)
+    return verdict
+
+
+def _tick(args):
+    jobdir = Path(args.tick).expanduser()
+    if not jobdir.is_dir():
+        print(f'error: job dir missing: {jobdir}', file=sys.stderr)
+        return 2
+    try:
+        events = store.read_events(jobdir)
+    except (OSError, ValueError) as exc:
+        print(f'TICK ERROR events log: {exc}', file=sys.stderr)
+        return 2
+    try:
+        pi = _pi_leg(jobdir, args.t3_file)
+    except OSError as exc:
+        print(f'TICK ERROR t3 file: {exc}', file=sys.stderr)
+        return 2
+    now = time.time()
+    quiet_sec = args.quiet_sec
+    wps = _open_rounds(events)
+    db_path = Path(args.db or DEFAULT_DB).expanduser()
+    db_active = _db_active(db_path, quiet_sec, now)
+    quiet_wps = []
+    if wps and not db_active:
+        if db_active is None:
+            print(f'warning: db leg unavailable ({db_path}); event rule alone',
+                  file=sys.stderr)
+        anchor = _last_activity(events)
+        if anchor is None or (now - anchor.timestamp()) > quiet_sec:
+            quiet_wps = _quiet_episode_pending(events, wps)
+            try:
+                for wp in quiet_wps:
+                    store.append(jobdir, {'type': 'quiet', 'wp': wp,
+                                          'ts': _tick_iso(),
+                                          'note': f'no new events {quiet_sec:g}s'})
+            except OSError as exc:
+                print(f'TICK ERROR cannot write quiet event: {exc}', file=sys.stderr)
+                return 2
+    cooling = sum(1 for ev in events if ev.get('type') == 'usage_hit')
+    _save_state(jobdir / 'tick.state',
+                {'ts': _tick_iso(), 'lanes': len(wps), 'quiet': len(quiet_wps),
+                 'cooling': cooling, 'pi': pi, 'quiet_sec': quiet_sec})
+    print(f'TICK ok lanes={len(wps)} quiet={len(quiet_wps)} cooling={cooling} pi={pi}')
+    return 0
 
 
 if __name__ == "__main__":
