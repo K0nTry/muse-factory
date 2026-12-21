@@ -58,11 +58,11 @@ view and a hand-edited BOARD.md is flagged and rewritten from the log by `reconc
    GSD Core execution-only, installed locally in the worktree before dispatch, home redirected inside the repo, never global:
    `npx -y @opengsd/gsd-core@latest --opencode --local --no-legacy-cleanup`
    with `GSD_HOME` set to the repo's local folder and no `--global`.
-3. Before and after that install: `%USERPROFILE%\.gsd` absent, a SHA-256
+3. Before and after that install: `%USERPROFILE%\.gsd` unchanged, a SHA-256
    listing of the personal OpenCode config unchanged, `git status --porcelain`
    empty. Any failure: delete the local GSD folders and stop the lane
    (never GSD-lite); record it in STATE, tell the supervisor, no retry.
-4. Dispatch one package at a time; record base and model in STATE. Every dispatch counts 1 (from the log); `--attempt` is abolished (unknown option). Order: reconcile -> plan -> transition to RUNNING before dispatch -> verify transitions (accept VERIFY->DONE, reject VERIFY->TODO/BLOCKED). A third RUNNING->TODO->RUNNING cycle of the same package is refused. Do not poll; act on the completion notification.
+4. Record base and model in STATE. Every dispatch counts 1 (from the log); `--attempt` is abolished (unknown option). Order: reconcile -> plan -> transition to RUNNING before dispatch -> verify transitions (accept VERIFY->DONE, reject VERIFY->TODO/BLOCKED). A third RUNNING->TODO->RUNNING cycle of the same package is refused. Do not poll; act on the completion notification.
 5. Verify each Return as its own stage (see Verify); accept, reject, or stop.
 6. Goal gate: `init --plan`, `plan` and transition to RUNNING refuse unconfirmed/drifted goals (two hashes: goal = owner words + INTENT.md required + PLAN goal lines; plan = whole PLAN). Plan-only drift: refused, needs a fresh Muse confirm (owner not asked). Goal drift: refused and the owner must be asked. Muse confirms the goal from the owner's verbatim words; agents below Muse must not self-confirm. A tampered log line exits 2 with the line number. Supervision: `reconcile`/`status` print `SUPERVISION LOST` and exit nonzero when RUNNING rows exist and the STATE heartbeat is older than 30 minutes; `reconcile` also frees those rows (no Return) back to TODO.
 - Recover from usage or provider failure by rotating models under the cost policy, notify the owner of usage hits, and resume interruptions from STATE's Next.

@@ -44,7 +44,7 @@ Evidence: Return and gate output.
 
 ## S6 — GSD execution-only
 
-Role: Builder loads GSD Core and names it in the Return; no load stops the lane and sends Muse a cut/keep decision with evidence (Muse fixes or re-routes; the owner is brought in only via Muse on a very hard gate).
+Role: Builder loads GSD Core (mandatory execution-only) and names it in the Return; no load stops the lane and sends Muse a fix-or-re-route decision with evidence (Muse fixes or re-routes; the owner is brought in only via Muse on a very hard gate).
 Input: Ticket and local GSD install in the worktree.
 Output: `gsd=core:<name>` in the Return.
 Fence: Canonical Rules line, `return_check.py` GSD proof, flow/roles text.

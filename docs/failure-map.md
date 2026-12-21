@@ -4,7 +4,7 @@
 |---|---|---|
 | F1 | Pi text lane BLOCKed by the Pi harness ban | Dispatch Pi only on a non-builder lane (`ticket`/`text`) with the non-builder Rules block; Pi on a builder lane stays BLOCK |
 | F2 | Goal stayed "NOT CONFIRMED by agent" because the repo said owner-run | Muse runs `confirm-goal` from the owner's verbatim words; STATE shows hash, at, by: muse |
-| F3 | GSD Core absent in builder worktree → silent GSD-lite | Install GSD locally in the worktree before dispatch; no load → lane stop + Failure Card → owner cut/keep via Muse |
+| F3 | GSD Core absent in builder worktree → silent GSD-lite | Install GSD locally in the worktree before dispatch; no load → lane stop + Failure Card → Muse fixes or re-routes |
 | F4 | Return Skills reported `missing` → REJECT | One specific correction on attempt 2: exact skill names in the ticket correction note |
 | F5 | Mandated new ticket field broke shared fixtures outside May-touch → scope REJECT | PLAN puts fixtures broken by a mandated change in May-touch; mid-run: Change Request to Muse, never silent widening |
 | F6 | Lint rejected an owner-assigned lane value (Effort) | Record the exception in STATE, open a fence WP; never hand-edit lint output |
