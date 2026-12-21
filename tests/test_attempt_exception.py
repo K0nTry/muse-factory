@@ -89,3 +89,38 @@ def test_policy_still_two():
     assert predispatch.DEFAULTS['max_attempts'] == 2
     assert predispatch.load_policy()['max_attempts'] == 2
     assert 'max_attempts: 2' in (ROOT / 'cost_policy.yaml').read_text(encoding='utf-8')
+
+
+# ------------------------------------------------- board transition RUNNING
+import test_bypass_p2 as p2
+
+
+def _cycle(job, repo, *statuses):
+    for status in statuses:
+        proc = p2._run(p2.BOARD, 'transition', job, 'WP-01', status, cwd=repo)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_transition_third_refused_without_exception(tmp_path):
+    job, repo = p2._job(tmp_path), p2._repo(tmp_path)
+    _cycle(job, repo, 'RUNNING', 'TODO', 'RUNNING', 'TODO')
+    proc = p2._run(p2.BOARD, 'transition', job, 'WP-01', 'RUNNING', cwd=repo)
+    assert proc.returncode == 1
+    assert 'dispatch cap reached for WP-01 (2/2)' in proc.stderr
+    assert 'reissue requires F9/F15' in proc.stderr
+
+
+def test_transition_third_accepted_with_exception_fourth_refused(tmp_path):
+    job, repo = p2._job(tmp_path), p2._repo(tmp_path)
+    _cycle(job, repo, 'RUNNING', 'TODO', 'RUNNING', 'TODO')
+    store.append(job, {'type': 'attempt_exception', 'wp': 'WP-01', 'by': 'muse',
+                       'words': 'one more try', 'ts': '2026-01-01T00:00:00Z'})
+    _cycle(job, repo, 'RUNNING')  # third: no F9/F15 note needed
+    events = store.read_events(job)
+    dispatched = [e for e in events if e['type'] == 'dispatched']
+    assert [e['attempt'] for e in dispatched] == [1, 2, 3]
+    assert not [e for e in events if e['type'] == 'reissue']
+    _cycle(job, repo, 'TODO')
+    proc = p2._run(p2.BOARD, 'transition', job, 'WP-01', 'RUNNING', cwd=repo)
+    assert proc.returncode == 1
+    assert 'dispatch cap reached for WP-01 (3/3)' in proc.stderr
