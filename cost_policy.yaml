@@ -1,8 +1,8 @@
 # Read by scripts/predispatch.py; board transition to RUNNING refuses on BLOCK.
 single_lane_models: [qwen]
 forbidden_builder_harnesses: [pi]
-free_models: [nvidia/qwen/qwen4-35b-a3b, opencode/muse-ember-1.1-free, opencode/qwen3-coder-free, openrouter/qwen/qwen3-coder:free]
-orchestrator_models: [opencode/muse-ember-1.1-free]
+free_models: [nvidia/qwen/qwen4-35b-a3b, opencode/muse-ember-1.1-free, opencode/qwen3-coder-free, openrouter/qwen/qwen3-coder:free, nvidia/stepfun-ai/step-5-preview, opencode/iceman-free]
+orchestrator_models: [nvidia/qwen/qwen4-35b-a3b]
 max_concurrent_paid: 1
 max_attempts: 2
 max_builders_per_provider: 1

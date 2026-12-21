@@ -325,8 +325,9 @@ def test_paid_sol_medium_with_wave2_owner_approval(tmp_path):
     assert (decision, reasons, calls) == ('ALLOW', [], [0])
 
 
-def test_ember_orchestrator_with_fable_loop(tmp_path):
-    _ticket(tmp_path, 'WP-001', lane='orchestrator', effort='thinking', skills='fable-loop')
+def test_orchestrator_with_fable_loop_and_policy_model(tmp_path):
+    _ticket(tmp_path, 'WP-001', lane='orchestrator', effort='thinking',
+            skills='fable-loop', model='nvidia/qwen/qwen4-35b-a3b')
     assert predispatch.check(tmp_path, 'WP-001')[:2] == ('ALLOW', [])
 
 
@@ -390,7 +391,8 @@ def test_non_builder_lane_log_one_line_per_check(tmp_path):
 
 @pytest.mark.parametrize('skills', [None, 'unlazy', 'fable-loop-disabled'])
 def test_orchestrator_without_fable_loop_blocks(tmp_path, skills):
-    _ticket(tmp_path, 'WP-001', lane='orchestrator', skills=skills)
+    _ticket(tmp_path, 'WP-001', lane='orchestrator', skills=skills,
+            model='nvidia/qwen/qwen4-35b-a3b')
     decision, reasons, _ = predispatch.check(tmp_path, 'WP-001')
     assert (decision, reasons) == ('BLOCK', ['orchestrator requires Skills: fable-loop'])
 
@@ -582,7 +584,7 @@ def test_non_builder_lane_needs_no_gsd_trace(tmp_path, lane):
 
 def test_orchestrator_lane_needs_no_gsd_trace(tmp_path):
     _ticket(tmp_path, 'WP-001', lane='orchestrator', effort='thinking',
-            skills='fable-loop', gsd=False)
+            skills='fable-loop', gsd=False, model='nvidia/qwen/qwen4-35b-a3b')
     assert predispatch.check(tmp_path, 'WP-001')[:2] == ('ALLOW', [])
 
 

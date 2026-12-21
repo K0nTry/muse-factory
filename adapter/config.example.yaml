@@ -2,9 +2,9 @@ owner_language: el
 designers: [claude-web, gpt-web, grok-web, deepseek-web]
 judges: designers
 architect: {cli: claude-code, model: opus-5.5, effort: xhigh, mode: plan, stance: ponytail-ultra}
-orchestrator: {cli: t3, model: muse-ember-1.1-free, skill: fable-loop}
+orchestrator: {cli: t3, model: qwen4-35b-a3b, skill: fable-loop}
 supervisor: {app: muse, speaks_on: [exception, decision, paid-call, result]}
-builders: {pool: free, skills: [unlazy, ponytail-lite], gsd: mandatory-execution-only, favorites: [free-model-1, free-model-2, free-model-3]}
+builders: {pool: free, skills: [unlazy, ponytail-lite], gsd: mandatory-execution-only, favorites: [nvidia/stepfun-ai/step-5-preview, opencode/iceman-free]}
 max_attempts: 2
 paid_only_for: [plan, orchestrator, supervisor, decision, closer-after-stop]
 heartbeat_minutes: 15

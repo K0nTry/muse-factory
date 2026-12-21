@@ -114,7 +114,7 @@ def test_config_keys():
         assert re.search(rf'^{key}:', text, re.M), key
     assert 'app: muse' in text
     assert 'speaks_on: [exception, decision, paid-call, result]' in text
-    assert 'favorites: [free-model-1, free-model-2, free-model-3]' in text
+    assert 'favorites: [nvidia/stepfun-ai/step-5-preview, opencode/iceman-free]' in text
     assert 'paid_only_for: [plan, orchestrator, supervisor, decision, closer-after-stop]' in text
     assert 'judges: designers' in text
     assert 'max_attempts: 2' in text
@@ -297,10 +297,10 @@ def test_locks_registry():
         assert phrase in low, phrase
 
 
-def test_config_gsd_mandatory_and_orchestrator_ember():
+def test_config_gsd_mandatory_and_orchestrator_qwen():
     text = (ROOT / 'adapter' / 'config.example.yaml').read_text(encoding='utf-8')
     assert 'gsd: mandatory-execution-only' in text
-    assert 'model: muse-ember-1.1-free' in text
+    assert 'model: qwen4-35b-a3b' in text
     assert 'skill: fable-loop' in text
     assert 'probe-first' not in text
 
