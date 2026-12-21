@@ -197,8 +197,14 @@ def _gsd_trace_ok(jobdir, wp):
                for line in text.splitlines())
 
 
-def _run_guard():
-    proc = subprocess.run([sys.executable, str(GUARD_SCRIPT), '--guard'],
+def _run_guard(model=None):
+    name = str(model or '').strip().lower().split('/')[-1]
+    prov = ('claude' if name.startswith('claude')
+            else 'codex' if name.startswith(('gpt', 'codex')) else None)
+    cmd = [sys.executable, str(GUARD_SCRIPT), '--guard']
+    if prov:
+        cmd += ['--provider', prov]
+    proc = subprocess.run(cmd,
                           capture_output=True, text=True, encoding='utf-8',
                           errors='replace')
     return proc.returncode
@@ -376,7 +382,7 @@ def check(jobdir, wp, policy=None, guard_fn=None, door=False, cooling_fn=None,
         if running >= int(policy['max_concurrent_paid']):
             reasons.append(
                 f"max_concurrent_paid reached ({running}/{policy['max_concurrent_paid']})")
-        guard = guard_fn or _run_guard
+        guard = guard_fn or (lambda: _run_guard(fields['Model']))
         try:
             code = guard()
         except Exception:

@@ -595,3 +595,15 @@ def test_builder_gsd_missing_blocks_even_with_paid_approval(tmp_path):
     decision, reasons, _f = predispatch.check(tmp_path, 'WP-001', guard_fn=lambda: 0)
     assert decision == 'BLOCK'
     assert 'GSD missing' in reasons
+
+
+def test_run_guard_judges_only_model_provider(monkeypatch):
+    seen = []
+    monkeypatch.setattr(predispatch.subprocess, 'run',
+                        lambda cmd, **kw: seen.append(cmd) or type('P', (), {'returncode': 0})())
+    expected = {'claude-sonnet-5-5': ['--provider', 'claude'],
+                'gpt-6.3-astra': ['--provider', 'codex'],
+                'opencode/iceman-free': []}
+    for model, extra in expected.items():
+        assert predispatch._run_guard(model) == 0
+        assert seen[-1][2:] == ['--guard', *extra]
