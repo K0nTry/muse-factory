@@ -5,7 +5,7 @@ accept: the ONLY path to DONE — mechanical proof of one package (dispatch
 event, git-derived refs, May-touch scope, Return, red-green Gate) recorded as
 hash-chained events under the per-job store lock.
 """
-import argparse, hashlib, json, os, re, subprocess, sys
+import argparse, hashlib, json, os, re, subprocess, sys, time
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
@@ -792,19 +792,48 @@ def _predispatch_block(job, wp):
     return False
 
 
+TICK_STALE_MINUTES = 30
+
+
+def _tick_stale(job, now=None):
+    """WP-07: is the five-minute tick stale? supervision_watch --tick
+    rewrites <job>/tick.state on every run; content ts first, mtime fallback
+    (the heartbeat freshness rule). No file: the tick never ran = stale."""
+    path = Path(job) / 'tick.state'
+    if not path.is_file():
+        return True
+    stamp = None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8', errors='replace'))
+        if isinstance(data, dict):
+            stamp = data.get('ts')
+    except (OSError, ValueError):
+        stamp = None
+    dt = heartbeat.stamp_time(stamp)
+    if dt is None:
+        dt = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    now = time.time() if now is None else now
+    return (now - dt.timestamp()) / 60 > TICK_STALE_MINUTES
+
+
 def _supervision_lost_line(job, rows):
-    # Lost only when RUNNING work outlives the 30m STATE heartbeat: a stale STATE cannot be trusted to be supervising.
+    # Lost only when RUNNING work outlives the 30m STATE heartbeat AND the
+    # five-minute tick is also stale (WP-07): a live tick keeps observing,
+    # so waiting-on-Ember lanes are not lost while it runs.
     # One freshness rule with heartbeat.py: Updated stamp first, mtime fallback.
     if not any(r['status'] == 'RUNNING' for r in rows):
         return None
     state = Path(job) / 'STATE.md'
+    if state.is_file():
+        stamp, age_minutes = heartbeat.state_freshness(state)
+        if age_minutes <= 30:
+            return None
+    if not _tick_stale(job):
+        return None
     if not state.is_file():
         return 'SUPERVISION LOST: RUNNING work with heartbeat older than 30m (STATE missing)'
-    stamp, age_minutes = heartbeat.state_freshness(state)
-    if age_minutes > 30:
-        return (f'SUPERVISION LOST: RUNNING work with heartbeat older than 30m '
-                f'(STATE {stamp})')
-    return None
+    return (f'SUPERVISION LOST: RUNNING work with heartbeat older than 30m '
+            f'(STATE {stamp})')
 
 
 F_CODE_RE = re.compile(r'\bF(?:[0-9]|1[0-8])\b')

@@ -13,6 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
+import board
 import store
 from supervision_watch import main
 
@@ -322,3 +323,54 @@ def test_cold_owner_kit_copy_identical():
     first = hashlib.sha256(PROOF.read_bytes()).hexdigest()
     second = hashlib.sha256(KIT_PROOF.read_bytes()).hexdigest()
     assert first == second
+
+
+# --- Task 3: board.py tick-aware stale rule ---------------------------------
+
+ROWS_RUNNING = [{'status': 'RUNNING'}]
+
+
+def _stale_job(tmp_path, state_age_min=None, tick_age_min=None):
+    job = tmp_path / 'job'
+    job.mkdir(exist_ok=True)
+    if state_age_min is not None:
+        (job / 'STATE.md').write_text(
+            f'# STATE\nUpdated: {_iso(-int(state_age_min * 60))}\n', encoding='utf-8')
+    if tick_age_min is not None:
+        (job / 'tick.state').write_text(
+            json.dumps({'ts': _iso(-int(tick_age_min * 60))}), encoding='utf-8')
+    return job
+
+
+def test_stale_rule_frees_only_when_tick_also_stale(tmp_path):
+    job = _stale_job(tmp_path, state_age_min=45)
+    assert board._supervision_lost_line(job, ROWS_RUNNING) is not None
+    job2 = _stale_job(tmp_path, state_age_min=45, tick_age_min=1)
+    assert board._supervision_lost_line(job2, ROWS_RUNNING) is None  # live tick: kept
+    job3 = _stale_job(tmp_path, state_age_min=45, tick_age_min=45)
+    assert board._supervision_lost_line(job3, ROWS_RUNNING) is not None
+
+
+def test_stale_rule_fresh_state_never_lost(tmp_path):
+    job = _stale_job(tmp_path, state_age_min=1, tick_age_min=99)
+    assert board._supervision_lost_line(job, ROWS_RUNNING) is None
+
+
+def test_stale_rule_missing_state_still_needs_stale_tick(tmp_path):
+    job = _stale_job(tmp_path)
+    lost = board._supervision_lost_line(job, ROWS_RUNNING)
+    assert lost is not None and 'STATE missing' in lost
+    job2 = _stale_job(tmp_path, tick_age_min=1)
+    assert board._supervision_lost_line(job2, ROWS_RUNNING) is None
+
+
+def test_stale_rule_corrupt_tick_state_falls_back_to_mtime(tmp_path):
+    job = _stale_job(tmp_path, state_age_min=45)
+    (job / 'tick.state').write_text('{broken', encoding='utf-8')  # mtime now: fresh
+    assert board._supervision_lost_line(job, ROWS_RUNNING) is None
+
+
+def test_stale_rule_parallel_lanes_stay_legal(tmp_path):
+    job = _stale_job(tmp_path, state_age_min=45, tick_age_min=1)
+    rows = [{'status': 'RUNNING'}, {'status': 'RUNNING'}]
+    assert board._supervision_lost_line(job, rows) is None
