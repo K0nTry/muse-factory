@@ -10,6 +10,8 @@ Muse Factory does not pick your AI models. Each step is a station, and you decid
 
 > **This is a prototype.** Use it on your own computer and keep an eye on it. Do not use it for clients, money or personal data.
 
+> **What is proven.** Real use is proven only for one real job, on this computer. If a builder waits on an approval card, T3 shows that card to the owner and Muse Factory cannot hide it. Muse Factory interrupts such a lane within 60 seconds. That the owner gets zero contact is not proven yet.
+
 > **Στα ελληνικά, με λίγα λόγια**
 >
 > - **Τι κάνει:** λες τι θέλεις να φτιαχτεί. Βοηθοί AI το φτιάχνουν και έλεγχοι δείχνουν αν δουλεύει.
@@ -18,6 +20,7 @@ Muse Factory does not pick your AI models. Each step is a station, and you decid
 > - **Μοντέλα:** εσύ διαλέγεις ποιο μοντέλο AI δουλεύει σε κάθε σταθμό, από τους δικούς σου λογαριασμούς. Το Muse Factory ελέγχει τη δουλειά, δεν διαλέγει μοντέλα.
 > - **Κόστος:** κάθε βήμα που κοστίζει χρήματα θέλει πρώτα την έγκρισή σου.
 > - **Πρόσεξε:** είναι πρωτότυπο, κυρίως για Windows. Όχι για πελάτες, χρήματα ή προσωπικά δεδομένα.
+> - **Τι έχει αποδειχτεί:** μόνο μία πραγματική δουλειά, σε αυτόν τον υπολογιστή. Αν ένας βοηθός περιμένει κάρτα έγκρισης (approval card), το T3 τη δείχνει σε σένα και το Muse Factory δεν μπορεί να την κρύψει. Το ότι δεν θα σε ενοχλήσει καθόλου δεν έχει αποδειχτεί ακόμη.
 
 ## What happens
 
@@ -56,7 +59,8 @@ In every size, the same rule holds: a task is done only when its checks pass.
 
 - **Automatic tests:** all 392 passed in a full local check on Windows on 2026-12-19. Python is the language the checks are written in.
 - **A real job:** Muse Factory built a small habit-tracker demo for its owner. All 7 of the demo's tests passed.
-- **Not proven yet:** that it works on another person's computer.
+- **Real use:** one real job, on this computer. Nothing more is claimed.
+- **Not proven yet:** that it works on another person's computer, and that the owner gets zero contact (see the approval card note above).
 
 ## Start here
 
@@ -171,7 +175,7 @@ The intent card is required before dispatch; the speed and cost limits are writt
 | Heartbeat | Running work with a heartbeat older than 30 minutes: SUPERVISION LOST |
 | Real job for the real owner, 2026-12-14 | Habit-tracker demo. Three planned packages accepted with red-green proof, two of them built in parallel. The integration check caught test pollution, and a corrective package fixed it. Final: 7/7 tests, command-line smoke test exit 0, board DONE, close check OK. The goal was confirmed from the owner's own words; an agent executed the confirm command in the supervised run |
 
-**Limits:** prototype for supervised local use; Windows-first; not for clients, money or personal data; not yet proven on another person's computer.
+**Limits:** prototype; real use proven for one real job, on this computer only; Windows-first; not for clients, money or personal data; not yet proven on another person's computer.
 
 > **Before Quick start:** read [TRUST.md](TRUST.md) — what Muse Factory reads, what it writes, and what it never does.
 
@@ -214,7 +218,7 @@ Full guide: [docs/install.md](docs/install.md).
 
 ## Safe use
 
-- **Supervised local use only.** Muse Factory is a prototype, not beta, production or final. Use it on your own machine, under supervision, for work that involves no clients, money or personal data.
+- **Your own computer only.** Muse Factory is a prototype, not beta, production or final. Real use is proven for one real job, on this computer. Use it on your own machine, and keep an eye on it, for work that involves no clients, money or personal data.
 - **No secrets in tracked files:** no passwords, tokens, cookies, keys or personal paths. `scripts/secret_scan.py` catches common secret patterns; it is not proof that none are present.
 - **Your accounts stay in the adapter:** models, accounts and connections go in your local adapter config (template: [adapter/config.example.yaml](adapter/config.example.yaml)), never in the core. The model names in that template are examples, not requirements.
 - **Builders deliver one commit:** one commit per ticket, inside its may-touch list. They never push, merge, rebase, reset, or touch the default branch.
