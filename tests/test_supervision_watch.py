@@ -436,3 +436,95 @@ def test_readback_declared_lane_missing_role_unknown(lane_readback, capsys):
     captured = capsys.readouterr()
     assert 'LANE_READBACK UNKNOWN' in captured.out
     assert captured.err == 'DEFECT LANE_UNKNOWN fields=role\n'
+
+
+# --- WP-03: --skills GSD load proof from the session db -------------------
+
+def _skills_db(tmp_path, parts):
+    """Fixture db with one session and the given (session, type, ordinal,
+    data, time_created) part rows; returns the db path."""
+    db = tmp_path / 'opencode.db'
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        'CREATE TABLE session_v2(id TEXT, title TEXT, time_created INTEGER,'
+        ' time_updated INTEGER, time_idle INTEGER, idle_outcome TEXT);'
+        'CREATE TABLE session_part(session_id TEXT, type TEXT, ordinal INTEGER,'
+        ' data TEXT, time_created INTEGER);')
+    conn.execute("INSERT INTO session_v2 VALUES ('ses_gsd', 'GSD lane', 1, 2, NULL, NULL)")
+    conn.executemany('INSERT INTO session_part VALUES (?,?,?,?,?)', parts)
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _read_part(name, path, status='completed', ordinal=0):
+    state = {'status': status, 'input': {'path': path}}
+    return ('ses_gsd', 'tool', ordinal,
+            json.dumps({'type': 'tool', 'name': name, 'state': state}), ordinal)
+
+
+def test_skills_proven_from_session_read(tmp_path, capsys):
+    skill_path = str(tmp_path / 'work' / '.opencode' / 'skills' / 'gsd-fast' / 'SKILL.md')
+    db = _skills_db(tmp_path, [_read_part('read', skill_path)])
+    assert main(['--db', str(db), '--skills', 'ses_gsd']) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f'GSD PROVEN skill=gsd-fast path={skill_path}\n'
+    assert captured.err == ''
+
+
+def test_skills_proven_cli_exit_zero(tmp_path):
+    skill_path = str(tmp_path / 'work' / '.opencode' / 'skills' / 'gsd-fast' / 'SKILL.md')
+    db = _skills_db(tmp_path, [_read_part('read', skill_path)])
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / 'scripts' / 'supervision_watch.py'),
+         '--db', str(db), '--skills', 'ses_gsd'],
+        capture_output=True, text=True, encoding='utf-8', timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == f'GSD PROVEN skill=gsd-fast path={skill_path}'
+
+
+def test_skills_forward_slash_path_proven(tmp_path, capsys):
+    skill_path = str(tmp_path).replace('\\', '/') + '/work/.opencode/skills/gsd-fast/SKILL.md'
+    db = _skills_db(tmp_path, [_read_part('read', skill_path)])
+    assert main(['--db', str(db), '--skills', 'ses_gsd']) == 0
+    assert capsys.readouterr().out.strip() == f'GSD PROVEN skill=gsd-fast path={skill_path}'
+
+
+def test_skills_missing_session_exit1(tmp_path, capsys):
+    db = _skills_db(tmp_path, [_read_part('read', str(tmp_path / 'ticket.md'))])
+    assert main(['--db', str(db), '--skills', 'ses_unknown']) == 1
+    captured = capsys.readouterr()
+    assert captured.out == 'GSD MISSING session=ses_unknown\n'
+    assert captured.err == ''
+
+
+def test_skills_declaration_text_is_not_evidence(tmp_path, capsys):
+    skill_path = str(tmp_path / 'work' / '.opencode' / 'skills' / 'gsd-fast' / 'SKILL.md')
+    text = json.dumps({'type': 'text',
+                       'text': f'Skills: unlazy=loaded gsd=core:gsd-fast {skill_path}'})
+    db = _skills_db(tmp_path, [('ses_gsd', 'text', 0, text, 0)])
+    assert main(['--db', str(db), '--skills', 'ses_gsd']) == 1
+    assert capsys.readouterr().out == 'GSD MISSING session=ses_gsd\n'
+
+
+def test_skills_non_gsd_read_is_not_evidence(tmp_path, capsys):
+    db = _skills_db(tmp_path, [_read_part('read', str(tmp_path / 'tickets' / 'WP-03.md'))])
+    assert main(['--db', str(db), '--skills', 'ses_gsd']) == 1
+    assert capsys.readouterr().out == 'GSD MISSING session=ses_gsd\n'
+
+
+def test_skills_failed_read_is_not_evidence(tmp_path, capsys):
+    skill_path = str(tmp_path / 'work' / '.opencode' / 'skills' / 'gsd-fast' / 'SKILL.md')
+    db = _skills_db(tmp_path, [_read_part('read', skill_path, status='error')])
+    assert main(['--db', str(db), '--skills', 'ses_gsd']) == 1
+    assert capsys.readouterr().out == 'GSD MISSING session=ses_gsd\n'
+
+
+def test_skills_missing_db_exit2(tmp_path):
+    assert main(['--db', str(tmp_path / 'nope.db'), '--skills', 'ses_gsd']) == 2
+
+
+def test_skills_empty_session_is_arg_error():
+    with pytest.raises(SystemExit) as excinfo:
+        main(['--skills', ''])
+    assert excinfo.value.code == 2

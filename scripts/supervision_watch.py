@@ -9,6 +9,9 @@ Loop mode (default): poll, print only per-session state transitions.
 dedup survives restarts; corrupt/unreadable file warns and starts empty.
 --readback --ticket PATH: compare T3 lane evidence and report field names.
 --classify EVENT_JSON: classify one thread event without echoing its contents.
+--skills SESSION: prove GSD load from one session — a GSD skill file read in
+the session prints `GSD PROVEN skill=gsd-... path=...` exit 0, else
+`GSD MISSING session=...` exit 1 (db errors stay exit 2).
 """
 import argparse
 import errno
@@ -39,6 +42,12 @@ _T3_FIELDS = {
     "role": ("role", "lane"),
     "permission": ("runtimeMode", "permission"),
 }
+# A GSD skill file read: a path carrying a gsd-<name> directory segment or a
+# gsd-<name>.md file. Prose mentions and gsd=core: declarations never match —
+# only file paths inside tool inputs do.
+_GSD_SKILL_PATH_RE = re.compile(
+    r"[^\s\"'<>|]*(?:[/\\]gsd-[\w.-]+[/\\][^\s\"'<>|]+|[/\\]gsd-[\w.-]+\.md)")
+_GSD_SKILL_NAME_RE = re.compile(r"[/\\](gsd-[\w.-]+?)(?:[/\\]|\.md)")
 
 
 def _field(row, key, idx):
@@ -73,6 +82,71 @@ def _parts(latest_parts):
         if not isinstance(data, Mapping):
             data = {}
         yield col_type or data.get("type"), data
+
+
+def _iter_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _iter_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_strings(item)
+
+
+def _gsd_skill_evidence(value):
+    """(skill, path) when value is a GSD skill file path, else None."""
+    match = _GSD_SKILL_PATH_RE.search(value)
+    if not match:
+        return None
+    name = _GSD_SKILL_NAME_RE.search(match.group(0))
+    if not name:
+        return None
+    return name.group(1), match.group(0)
+
+
+def _skills_proof(args):
+    """WP-03: GSD load proof for one session — a completed tool part whose
+    input carries a GSD skill file path. Read-only db access, same as watch."""
+    db = Path(args.db or DEFAULT_DB).expanduser()
+    if not db.is_file():
+        print(f"error: database not found: {db}", file=sys.stderr)
+        return 2
+    try:
+        conn = _open(db)
+    except (sqlite3.Error, ValueError) as e:
+        print(f"error: cannot open database {db}: {e}", file=sys.stderr)
+        return 2
+    try:
+        order = _part_order(conn)
+        for (data,) in conn.execute(
+                f"SELECT data FROM session_part WHERE session_id=? ORDER BY {order}",
+                (args.skills,)):
+            if isinstance(data, (bytes, bytearray)):
+                data = bytes(data).decode("utf-8", "replace")
+            try:
+                part = json.loads(data) if isinstance(data, str) else data
+            except ValueError:
+                continue
+            if not isinstance(part, Mapping) or part.get("type") != "tool":
+                continue
+            state = part.get("state")
+            if not isinstance(state, Mapping):
+                continue
+            status = state.get("status")
+            if status is not None and status != "completed":
+                continue
+            for value in _iter_strings(state.get("input")):
+                found = _gsd_skill_evidence(value)
+                if found:
+                    skill, path = found
+                    print(f"GSD PROVEN skill={skill} path={path}")
+                    return 0
+        print(f"GSD MISSING session={args.skills}")
+        return 1
+    finally:
+        conn.close()
 
 
 def classify(session_row, latest_parts, now_ms=None, stall_after_sec=300):
@@ -337,10 +411,18 @@ def main(argv=None):
     mode.add_argument("--readback", action="store_true", help="compare T3 lane evidence once")
     ap.add_argument("--ticket", metavar="PATH", help="ticket declaring the expected harness, model and effort")
     mode.add_argument("--classify", metavar="EVENT_JSON", help="classify one thread event; use - for stdin")
+    ap.add_argument("--skills", metavar="SESSION",
+                    help="prove GSD load from one session: GSD PROVEN (exit 0) or GSD MISSING (exit 1)")
     ap.add_argument("--thread", metavar="ID", help="T3 thread for lane readback or exclusive polling")
     ap.add_argument("--t3-evidence", metavar="JSON", help="observer-supplied T3 lane evidence")
     ap.add_argument("--enforce", action="store_true", help="fail lane readback on mismatches or unknowns")
     args = ap.parse_args(argv)
+    if args.skills is not None:
+        if not args.skills.strip():
+            ap.error("--skills requires a session id")
+        if args.readback or args.classify is not None or args.thread is not None:
+            ap.error("--skills cannot be combined with --readback, --classify or --thread")
+        return _skills_proof(args)
     if args.readback:
         if not (args.ticket and args.thread and args.t3_evidence):
             ap.error("--readback requires --ticket, --thread and --t3-evidence")
