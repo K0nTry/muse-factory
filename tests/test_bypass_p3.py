@@ -177,6 +177,15 @@ def _intent(job):
                                   for section in INTENT_SECTIONS), encoding='utf-8')
 
 
+def _gsd_trace(job, wp):
+    """WP-03 fixture: recorded GSD load trace for builder-lane dispatches."""
+    edir = Path(job) / 'evidence'
+    edir.mkdir(parents=True, exist_ok=True)
+    (edir / f'gsd-load-{wp}.txt').write_text(
+        'GSD PROVEN skill=gsd-fast '
+        'path=C:/work/.opencode/skills/gsd-fast/SKILL.md\n', encoding='utf-8')
+
+
 def _predispatch_ticket(job, wp='WP-001', model=FREE_MODEL, paid='no',
                         approval='not-required'):
     tdir = job / 'tickets'
@@ -186,6 +195,7 @@ def _predispatch_ticket(job, wp='WP-001', model=FREE_MODEL, paid='no',
               f'Approval: {approval}\n')
     path = tdir / f'{wp}.md'
     path.write_text(header + '\n'.join(_CANONICAL_RULES) + '\n', encoding='utf-8')
+    _gsd_trace(job, wp)
     if not (job / 'INTENT.md').exists():
         _intent(job)
     return path

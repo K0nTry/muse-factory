@@ -108,6 +108,15 @@ def _plan_text():
     ]) + '\n'
 
 
+def _gsd_trace(job, wp):
+    """WP-03 fixture: recorded GSD load trace for the builder lane."""
+    edir = Path(job) / 'evidence'
+    edir.mkdir(parents=True, exist_ok=True)
+    (edir / f'gsd-load-{wp}.txt').write_text(
+        'GSD PROVEN skill=gsd-fast '
+        'path=C:/work/.opencode/skills/gsd-fast/SKILL.md\n', encoding='utf-8')
+
+
 def _ticket_text():
     lines = ['# WP-01: set value', 'Goal: impl.py exposes VALUE 2',
              'Outcome and Checks below are evidence against this Goal; they '
@@ -127,7 +136,7 @@ def _return_text(base, head, gate_output):
     then the real last lines of the Gate command's own output."""
     lines = ['# Return WP-01', 'STATUS: PASS', 'Attempt: 1 of 2',
              f'Identity: branch={BRANCH} base={base} head={head}',
-             'Skills: unlazy=loaded ponytail=lite gsd=core:gsd-fast',
+             'Skills: unlazy=loaded ponytail=lite gsd=core:gsd-fast session=ses-test-fixture',
              'Commits:', f'- {head} set impl.VALUE to 2',
              f'Gate: {GATE_CMD}', 'exit=0', *gate_output,
              'Checks:', f'- C-01: PASS {GATE_CMD} exit=0', 'Files:', '- impl.py',
@@ -162,6 +171,7 @@ def test_real_happy_path_confirm_to_close_check(tmp_path):
     tickets.mkdir(parents=True, exist_ok=True)
     ticket = tickets / 'WP-01.md'
     ticket.write_text(_ticket_text(), encoding='utf-8')
+    _gsd_trace(job, 'WP-01')
     proc = _run(BOARD, 'reconcile', job)
     assert proc.returncode == 0, _out(proc)
     assert _rows(job)['WP-01'][9] == 'LINTED', _out(proc)

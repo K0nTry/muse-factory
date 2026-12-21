@@ -139,7 +139,7 @@ def _write_return(path, base, head, branch, gate_proc):
         'STATUS: PASS',
         'Attempt: 1 of 2',
         f'Identity: branch={branch} base={base} head={head}',
-        'Skills: unlazy=loaded ponytail=lite gsd=core:gsd-fast',
+        'Skills: unlazy=loaded ponytail=lite gsd=core:gsd-fast session=ses-test-fixture',
         'Commits:',
         f'- {head} set impl.VALUE to 2',
         f'Gate: {GATE_CMD}',

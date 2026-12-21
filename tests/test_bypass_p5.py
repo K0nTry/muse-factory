@@ -97,6 +97,15 @@ def _write_goal_request(job):
         )
 
 
+def _gsd_trace(job, wp):
+    """WP-03 fixture: recorded GSD load trace for builder-lane dispatches."""
+    edir = Path(job) / "evidence"
+    edir.mkdir(parents=True, exist_ok=True)
+    (edir / f"gsd-load-{wp}.txt").write_text(
+        "GSD PROVEN skill=gsd-fast "
+        "path=C:/work/.opencode/skills/gsd-fast/SKILL.md\n", encoding="utf-8")
+
+
 def _ticket(job, wp, deps="none", may=("src/a.py",), gate="python -m pytest -q",
             gate_resource=None, checks=None, reads=None, plan_rev=None, goal="goal text",
             model="opencode/muse-ember-1.1-free"):
@@ -125,6 +134,7 @@ def _ticket(job, wp, deps="none", may=("src/a.py",), gate="python -m pytest -q",
     rules = (ROOT / "templates" / "ticket.md").read_text(encoding="utf-8")
     lines += rules[rules.index("\nRules:") + 1:].splitlines()
     (tdir / f"{wp}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _gsd_trace(job, wp)
     _TICKET_SPECS[(str(job), wp)] = dict(
         wp=wp, deps=deps, may=tuple(may), gate=gate, gate_resource=gate_resource,
         checks=tuple(checks) if checks else (),
@@ -303,7 +313,7 @@ def _make_accept_success(job, tmp_path):
     ret.write_text("\n".join([
         "# Return WP-001", "STATUS: PASS", "Attempt: 1 of 2",
         f"Identity: branch=work/wp-001 base={base} head={head}",
-        "Skills: unlazy=loaded ponytail=lite gsd=core:gsd-fast", "Commits:",
+        "Skills: unlazy=loaded ponytail=lite gsd=core:gsd-fast session=ses-test-fixture", "Commits:",
         f"- {head} set VALUE to 2 and add gate", "Gate: python gate1.py",
         "exit=0", "0 passed in 0.01s", "Checks:",
         "- C-01: PASS python gate1.py exit=0", "Files:", "- src/a.py",

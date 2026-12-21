@@ -131,6 +131,15 @@ def _ticket_text():
     return '\n'.join(lines + _CANONICAL_RULES) + '\n'
 
 
+def _gsd_trace(job, wp):
+    """WP-03 fixture: recorded GSD load trace for builder-lane dispatches."""
+    edir = Path(job) / 'evidence'
+    edir.mkdir(parents=True, exist_ok=True)
+    (edir / f'gsd-load-{wp}.txt').write_text(
+        'GSD PROVEN skill=gsd-fast '
+        'path=C:/work/.opencode/skills/gsd-fast/SKILL.md\n', encoding='utf-8')
+
+
 def _job(tmp_path, name='job'):
     """A fully valid, goal-confirmed, initialized job: PLAN + LINTED ticket +
     GOAL-REQUEST + INTENT + confirm-goal + init --plan. On base every gated
@@ -147,6 +156,7 @@ def _job(tmp_path, name='job'):
     tdir = job / 'tickets'
     tdir.mkdir()
     (tdir / 'WP-01.md').write_text(_ticket_text(), encoding='utf-8')
+    _gsd_trace(job, 'WP-01')
     proc = _run(BOARD, 'confirm-goal', job)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     proc = _run(BOARD, 'init', '--plan', job / 'PLAN.md', job)
