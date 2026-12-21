@@ -5,7 +5,7 @@ accept: the ONLY path to DONE — mechanical proof of one package (dispatch
 event, git-derived refs, May-touch scope, Return, red-green Gate) recorded as
 hash-chained events under the per-job store lock.
 """
-import argparse, hashlib, json, os, re, subprocess, sys, time
+import argparse, csv, hashlib, io, json, os, re, shutil, stat, subprocess, sys, tempfile, time
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
@@ -1515,6 +1515,231 @@ def cmd_report(args):
     return 0
 
 
+# --- close-check: archive, delete only what this job opened, scan leftovers ---
+# Machine-facing parts are env seams (like the T3 opener) so tests and
+# offline runs never touch the real T3, git remotes or Task Scheduler:
+#   FACTORY_T3_LIST_FILE | FACTORY_T3_LIST_CMD  live T3 thread ids (JSON)
+#   FACTORY_T3_DELETE_CMD                       delete one thread (id appended)
+# A command seam is a JSON list (["python", "x.py"]) or a shlex string.
+
+def _seam_run(env_name, extra=()):
+    raw = os.environ.get(env_name, '').strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        cmd = [str(x) for x in parsed] if isinstance(parsed, list) else None
+    except ValueError:
+        cmd = None
+    if cmd is None:
+        import shlex
+        cmd = shlex.split(raw)
+    try:
+        return subprocess.run(cmd + list(extra), capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _live_threads():
+    """Set of live T3 thread ids, or None when no list is configured/readable."""
+    path = os.environ.get('FACTORY_T3_LIST_FILE', '').strip()
+    try:
+        if path:
+            text = Path(path).read_text(encoding='utf-8')
+        else:
+            proc = _seam_run('FACTORY_T3_LIST_CMD')
+            if proc is None or proc.returncode != 0:
+                return None
+            text = proc.stdout
+        data = json.loads(text)
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict):
+        data = data.get('threads') or []
+    ids = set()
+    for item in data if isinstance(data, list) else []:
+        if isinstance(item, dict):
+            item = item.get('threadId') or item.get('thread_id') or item.get('id')
+        if item:
+            ids.add(str(item))
+    return ids
+
+
+def _opened_by_job(job):
+    """What the door opened for this job: (thread ids, {worktree: main repo},
+    {branch: (main repo, dispatch base)}). Only `dispatched` events that carry
+    a worktree/thread count; hand-made branches are never touched."""
+    threads, worktrees, branches = [], {}, {}
+    for e in _events(job):
+        if e.get('type') == 'archived' and e.get('branch') in branches:
+            if not branches[e['branch']][0]:
+                branches[e['branch']] = (e.get('main_repo') or '',
+                                         branches[e['branch']][1])
+        if e.get('type') != 'dispatched':
+            continue
+        if e.get('thread_id') and str(e['thread_id']) not in threads:
+            threads.append(str(e['thread_id']))
+        wt = e.get('worktree')
+        if not wt:
+            continue
+        main = _main_repo(wt, e.get('main_repo') or '')
+        worktrees[str(wt)] = main
+        if e.get('branch'):
+            branches[str(e['branch'])] = (main, e.get('base') or '')
+    return threads, worktrees, branches
+
+
+def _main_repo(worktree, recorded=''):
+    if recorded and Path(recorded).is_dir():
+        return str(recorded)
+    rc, out, _err = _git_run(worktree, 'rev-parse', '--git-common-dir')
+    if rc == 0 and out:
+        common = Path(out)
+        common = common if common.is_absolute() else Path(worktree) / common
+        return str(common.resolve().parent)
+    return ''
+
+
+def _branch_exists(main, branch):
+    return bool(main) and _git_run(main, 'rev-parse', '--verify', '--quiet',
+                                   f'refs/heads/{branch}')[0] == 0
+
+
+def _branch_protected(main, branch):
+    if branch in ('main', 'master'):
+        return True
+    rc, out, _err = _git_run(main, 'symbolic-ref', '--short', 'HEAD')
+    return rc == 0 and out == branch
+
+
+def _archive_branches(job, branches):
+    """git bundle per branch with work beyond its dispatch base. Returns
+    (archived branch set, FLAG lines for failed archives)."""
+    done, flags = set(), []
+    adir = Path(job) / 'archive'
+    for branch, (main, base) in branches.items():
+        if not _branch_exists(main, branch) or _branch_protected(main, branch):
+            continue
+        rc, count, _err = _git_run(main, 'rev-list', '--count',
+                                   f'{base}..{branch}' if base else branch)
+        if rc == 0 and count == '0':
+            done.add(branch)  # no work beyond base: nothing to archive
+            continue
+        adir.mkdir(parents=True, exist_ok=True)
+        bundle = adir / (re.sub(r'[^A-Za-z0-9._-]+', '-', branch) + '.bundle')
+        rc, _out, err = _git_run(main, 'bundle', 'create', str(bundle), branch)
+        if rc == 0:
+            rc, _out, err = _git_run(main, 'bundle', 'verify', str(bundle))
+        if rc != 0:
+            flags.append(f'FLAG archive failed for branch {branch}: {err}')
+            continue
+        store.append(job, {'type': 'archived', 'branch': branch,
+                           'main_repo': main, 'bundle': str(bundle),
+                           'ts': now_iso()})
+        done.add(branch)
+    return done, flags
+
+
+def _remove_worktree(path, main):
+    """Remove one registered, clean-of-tracked-changes worktree; never the main
+    checkout or the shell's own cwd. Untracked files (returns/, GATES.md) go
+    with it: the branch is already archived."""
+    wt = Path(path)
+    if not wt.exists() or not main:
+        return
+    resolved = wt.resolve()
+    if resolved == Path(main).resolve():
+        return
+    try:
+        if resolved == Path.cwd().resolve() or resolved in Path.cwd().resolve().parents:
+            return
+    except OSError:
+        return
+    rc, out, _err = _git_run(main, 'worktree', 'list', '--porcelain')
+    registered = {Path(line[9:]).resolve() for line in out.splitlines()
+                  if line.startswith('worktree ')} if rc == 0 else set()
+    if resolved not in registered:
+        return
+    rc, out, _err = _git_run(wt, 'status', '--porcelain', '--untracked-files=no')
+    if rc != 0 or out:
+        return
+    _git_run(main, 'worktree', 'remove', '--force', str(wt))
+
+
+def _close_cleanup(job):
+    """Archive this job's branches to git bundles, then delete only the
+    threads, worktrees and branches the door opened for it. Returns FLAG lines
+    for failed archives; anything that survives is reported by
+    _leftover_flags, so a failed delete can never read as clean."""
+    threads, worktrees, branches = _opened_by_job(job)
+    archived, flags = _archive_branches(job, branches)
+    live = _live_threads()
+    if live is not None:
+        for thread in threads:
+            if thread in live:
+                _seam_run('FACTORY_T3_DELETE_CMD', [thread])
+    for path, main in worktrees.items():
+        _remove_worktree(path, main)
+    for branch, (main, _base) in branches.items():
+        if (branch in archived and _branch_exists(main, branch)
+                and not _branch_protected(main, branch)):
+            _git_run(main, 'branch', '-D', branch)
+    return flags
+
+
+def _leftover_flags(job):
+    """FLAG lines for everything this job opened that still exists."""
+    threads, worktrees, branches = _opened_by_job(job)
+    flags = []
+    live = _live_threads()
+    for thread in threads:
+        if live is None:
+            flags.append(f'FLAG leftover thread {thread} (cannot verify: no T3 '
+                         'thread list; set FACTORY_T3_LIST_FILE or '
+                         'FACTORY_T3_LIST_CMD)')
+        elif thread in live:
+            flags.append(f'FLAG leftover thread {thread}')
+    for path in worktrees:
+        if Path(path).exists():
+            flags.append(f'FLAG leftover worktree {path}')
+    for branch, (main, _base) in branches.items():
+        if _branch_exists(main, branch) and not _branch_protected(main, branch):
+            flags.append(f'FLAG leftover branch {branch}')
+    return flags
+
+
+def _rmtree(path):
+    def fix(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    try:
+        shutil.rmtree(path, onexc=fix)
+    except TypeError:  # Python < 3.12
+        shutil.rmtree(path, onerror=fix)
+
+
+def _proof_repo(job, ev, scratch):
+    """Repo to re-prove an accepted package in. When the lane worktree was
+    deleted by an earlier close-check, re-prove from the archived bundle
+    (cloned into a scratch dir) so a second close-check still exits 0."""
+    repo = ev.get('repo') or ''
+    if _git_run(repo, 'rev-parse', '--git-dir')[0] == 0:
+        return repo
+    for e in reversed(_events(job)):
+        if e.get('type') == 'archived' and e.get('branch') == ev.get('branch'):
+            bundle = e.get('bundle') or ''
+            if bundle and Path(bundle).is_file():
+                target = tempfile.mkdtemp(prefix='close-proof-')
+                scratch.append(target)
+                if (_git_run(target, 'clone', '-q', bundle, '.')[0] == 0
+                        and _git_run(target, 'checkout', '-q', '--detach',
+                                     ev.get('head') or 'HEAD')[0] == 0):
+                    return target
+            break
+    return repo
+
+
 def cmd_reconcile(args):
     job = Path(args.jobdir)
     board_path = job / 'BOARD.md'
@@ -1636,24 +1861,40 @@ def _reconcile_locked(args, job, board_path):
         if not store.verify(job):
             cannot_close = True
             flags.append('FLAG events log broken (events.jsonl chain invalid)')
-        for r in rows:
-            if r['status'] != 'DONE':
-                continue
-            ev = _last_event(job, 'accepted', r['wp'])
-            if ev is None:
-                cannot_close = True
-                flags.append(f"FLAG {r['wp']}: DONE without an accepted event")
-                continue
-            reasons, _proof = _proof_reasons(
-                job, r['wp'], ev.get('repo') or '', ev.get('branch') or '',
-                ev.get('base') or '', ev.get('head') or '',
-                job / 'tickets' / f"{r['wp']}.md",
-                job / 'returns' / f"{r['wp']}.md",
-                ticket_hash=ev.get('ticket'))
-            for reason in reasons:
-                flags.append(f"FLAG {r['wp']}: {reason}")
-            if reasons:
-                cannot_close = True
+        scratch = []
+        try:
+            for r in rows:
+                if r['status'] != 'DONE':
+                    continue
+                ev = _last_event(job, 'accepted', r['wp'])
+                if ev is None:
+                    cannot_close = True
+                    flags.append(f"FLAG {r['wp']}: DONE without an accepted event")
+                    continue
+                reasons, _proof = _proof_reasons(
+                    job, r['wp'], _proof_repo(job, ev, scratch),
+                    ev.get('branch') or '',
+                    ev.get('base') or '', ev.get('head') or '',
+                    job / 'tickets' / f"{r['wp']}.md",
+                    job / 'returns' / f"{r['wp']}.md",
+                    ticket_hash=ev.get('ticket'))
+                for reason in reasons:
+                    flags.append(f"FLAG {r['wp']}: {reason}")
+                if reasons:
+                    cannot_close = True
+        finally:
+            for path in scratch:
+                _rmtree(path)
+        # Only a fully re-proven job is cleaned: archive first, delete only
+        # what this job opened, then scan for anything still left.
+        if not cannot_close:
+            archive_flags = _close_cleanup(job)
+            flags.extend(archive_flags)
+            cannot_close = cannot_close or bool(archive_flags)
+        leftovers = _leftover_flags(job)
+        if leftovers:
+            cannot_close = True
+            flags.extend(leftovers)
     if lost_line:
         flags.append(lost_line)
     print('\n'.join(flags) if flags else 'OK')
@@ -2100,7 +2341,8 @@ def cmd_dispatch(args, opener=None):
         dc = _dispatch_count(job, args.wp)
         store.append(job, {
             'type': 'dispatched', 'wp': args.wp,
-            'repo': str(worktree), 'branch': branch_now or branch,
+            'repo': str(worktree), 'main_repo': str(repo or ''),
+            'branch': branch_now or branch,
             'base': head_sha, 'ticket': cur_hash,
             'owner': args.owner or '-', 'attempt': dc + 1,
             'model': model, 'thread_id': thread_id,
