@@ -89,3 +89,6 @@ first that fits:
 - **Ember is never duplicated**: one restart, then a new Ember thread from STATE. Pi/checker: one restart, then a new thread on another free model. If Muse does not answer by the next tick, the duplicate opens without her.
 - If the duplicate also sticks, the package stops with a Failure Card and Muse fixes the ticket once. No automatic owner approval anywhere.
 - Bound: recovery completes within **24 minutes** from first quiet.
+- **Approval-parked lane** (the lane asked T3 for approval of a tool call): never restart it, because a restart re-runs the same call and T3 shows a second card. Interrupt at first sight within **60 seconds**, then open a duplicate on a runtime that cannot ask (edits allowed / full access). If the duplicate parks too, stop with a Failure Card.
+- T3 shows the approval card the moment a lane asks; the factory cannot hide it. Zero contact with the owner is **not** promised when a lane parks; only "interrupted within the bound, no click needed" is.
+- A lane whose readback permission is not allow/deny-only (for example approval-required) is a readback MISMATCH: interrupt before its first tool call, never start it in the normal flow.
