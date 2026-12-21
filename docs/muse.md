@@ -82,7 +82,7 @@ first that fits:
 3. `rulebook line`
 4. `Muse guide line`
 
-## Stuck-lane recovery (WP-08)
+### Stuck-lane recovery (WP-08)
 
 - A quiet event gives Muse the lane id + ready message. Muse makes **one restart** (	3_thread_send mode restart), never calls the same tool again.
 - On failure: interrupt + new message. On second quiet the door opens a duplicate lane on **another provider** (else another model of same provider). New thread; T3 cannot widen an existing thread.
