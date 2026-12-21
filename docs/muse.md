@@ -81,3 +81,11 @@ first that fits:
 2. `template`
 3. `rulebook line`
 4. `Muse guide line`
+
+## Stuck-lane recovery (WP-08)
+
+- A quiet event gives Muse the lane id + ready message. Muse makes **one restart** (	3_thread_send mode restart), never calls the same tool again.
+- On failure: interrupt + new message. On second quiet the door opens a duplicate lane on **another provider** (else another model of same provider). New thread; T3 cannot widen an existing thread.
+- **Ember is never duplicated**: one restart, then a new Ember thread from STATE. Pi/checker: one restart, then a new thread on another free model. If Muse does not answer by the next tick, the duplicate opens without her.
+- If the duplicate also sticks, the package stops with a Failure Card and Muse fixes the ticket once. No automatic owner approval anywhere.
+- Bound: recovery completes within **24 minutes** from first quiet.
