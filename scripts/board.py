@@ -1688,10 +1688,41 @@ def _close_cleanup(job):
     return flags
 
 
+def _job_tasks(job):
+    """Names of Task Scheduler tasks whose command points at this job folder
+    (the 5-minute tick). Read-only; the task is deleted by Muse, close-check
+    only verifies it is gone. Seams: FACTORY_SCHED_LIST_FILE / _LIST_CMD hold
+    `schtasks /query /fo CSV /v /nh` output (locale-free column positions:
+    1 = TaskName, 8 = Task To Run). Without a seam the real scheduler is asked
+    only on Windows and only for a job that ever had a tick (tick.state)."""
+    path = os.environ.get('FACTORY_SCHED_LIST_FILE', '').strip()
+    try:
+        if path:
+            text = Path(path).read_text(encoding='utf-8', errors='replace')
+        elif os.environ.get('FACTORY_SCHED_LIST_CMD', '').strip():
+            proc = _seam_run('FACTORY_SCHED_LIST_CMD')
+            text = proc.stdout if proc is not None and proc.returncode == 0 else ''
+        elif sys.platform == 'win32' and (Path(job) / 'tick.state').is_file():
+            text = subprocess.run(['schtasks', '/query', '/fo', 'CSV', '/v', '/nh'],
+                                  capture_output=True, text=True, errors='replace',
+                                  timeout=60).stdout
+        else:
+            return []
+    except (OSError, subprocess.SubprocessError):
+        return []
+    here = re.escape(str(Path(job).resolve()).replace('\\', '/').lower())
+    names = []
+    for row in csv.reader(io.StringIO(text)):
+        if len(row) > 8 and re.search(
+                here + r'(?![\w.-])', row[8].replace('\\', '/').lower()):
+            names.append(row[1].lstrip('\\'))
+    return names
+
+
 def _leftover_flags(job):
     """FLAG lines for everything this job opened that still exists."""
     threads, worktrees, branches = _opened_by_job(job)
-    flags = []
+    flags = [f'FLAG leftover task {name}' for name in _job_tasks(job)]
     live = _live_threads()
     for thread in threads:
         if live is None:
