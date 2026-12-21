@@ -10,7 +10,7 @@ Muse Factory does not pick your AI models. Each step is a station, and you decid
 
 > **This is a prototype.** Use it on your own computer and keep an eye on it. Do not use it for clients, money or personal data.
 
-> **What is proven.** Real use is proven only for one real job, on this computer. If a builder waits on an approval card, T3 shows that card to the owner and Muse Factory cannot hide it. Muse Factory interrupts such a lane within 60 seconds. That the owner gets zero contact is not proven yet.
+> **What is proven.** Real use is proven only for one real job, on this computer. In the approval drill a lane that parked on an approval request was interrupted and a duplicate lane finished its work; no owner click was recorded.
 
 > **Στα ελληνικά, με λίγα λόγια**
 >
@@ -20,7 +20,7 @@ Muse Factory does not pick your AI models. Each step is a station, and you decid
 > - **Μοντέλα:** εσύ διαλέγεις ποιο μοντέλο AI δουλεύει σε κάθε σταθμό, από τους δικούς σου λογαριασμούς. Το Muse Factory ελέγχει τη δουλειά, δεν διαλέγει μοντέλα.
 > - **Κόστος:** κάθε βήμα που κοστίζει χρήματα θέλει πρώτα την έγκρισή σου.
 > - **Πρόσεξε:** είναι πρωτότυπο, κυρίως για Windows. Όχι για πελάτες, χρήματα ή προσωπικά δεδομένα.
-> - **Τι έχει αποδειχτεί:** μόνο μία πραγματική δουλειά, σε αυτόν τον υπολογιστή. Αν ένας βοηθός περιμένει κάρτα έγκρισης (approval card), το T3 τη δείχνει σε σένα και το Muse Factory δεν μπορεί να την κρύψει. Το ότι δεν θα σε ενοχλήσει καθόλου δεν έχει αποδειχτεί ακόμη.
+> - **Τι έχει αποδειχτεί:** μόνο μία πραγματική δουλειά, σε αυτόν τον υπολογιστή. Στη δοκιμή έγκρισης, ένας βοηθός που περίμενε έγκριση διακόπηκε και ένας δεύτερος βοηθός τελείωσε τη δουλειά· δεν καταγράφηκε κανένα κλικ δικό σου.
 
 ## What happens
 
@@ -60,7 +60,7 @@ In every size, the same rule holds: a task is done only when its checks pass.
 - **Automatic tests:** all 392 passed in a full local check on Windows on 2026-12-19. Python is the language the checks are written in.
 - **A real job:** Muse Factory built a small habit-tracker demo for its owner. All 7 of the demo's tests passed.
 - **Real use:** one real job, on this computer. Nothing more is claimed.
-- **Not proven yet:** that it works on another person's computer, and that the owner gets zero contact (see the approval card note above).
+- **Not proven yet:** that it works on another person's computer.
 
 ## Start here
 
