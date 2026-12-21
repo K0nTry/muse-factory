@@ -18,8 +18,21 @@ INTENT_SECTIONS = ('Owner words', 'Goal', 'Bar', 'Must not change', 'Speed and c
                    'Proof of done', 'Gates')
 
 
+def _gsd_trace(job, wp, proven=True):
+    """Recorded GSD load trace under evidence/, the format the flow keeps."""
+    edir = Path(job) / 'evidence'
+    edir.mkdir(parents=True, exist_ok=True)
+    if proven:
+        line = ('GSD PROVEN skill=gsd-fast '
+                'path=C:/work/.opencode/skills/gsd-fast/SKILL.md')
+    else:
+        line = 'Skills: gsd=core:gsd-fast (declaration only, no session proof)'
+    (edir / f'gsd-load-{wp}.txt').write_text(line + '\n', encoding='utf-8')
+
+
 def _ticket(job, wp, paid='no', approval='not-required', model=None, effort='max',
-            rules=None, harness='opencode', lane='builder', skills=None, difficulty=None):
+            rules=None, harness='opencode', lane='builder', skills=None, difficulty=None,
+            gsd=True):
     tdir = job / 'tickets'
     tdir.mkdir(parents=True, exist_ok=True)
     block = canonical_rules(lane) if rules is None else rules
@@ -33,6 +46,8 @@ def _ticket(job, wp, paid='no', approval='not-required', model=None, effort='max
     path.write_text(f'# {wp}\nMilestone: M1\n{header}{suffix}', encoding='utf-8')
     if not (job / 'INTENT.md').exists():
         _intent(job)
+    if gsd:
+        _gsd_trace(job, wp)
     return path
 
 
@@ -160,6 +175,7 @@ def test_board_transition_requires_intent(tmp_path):
     assert '| WP-001 | TODO |' in (tmp_path / 'BOARD.md').read_text(encoding='utf-8')
 
     _intent(tmp_path)
+    _gsd_trace(tmp_path, 'WP-001')
     proc = transition()
     assert proc.returncode == 2 and ('goal hash mismatch' in proc.stderr.lower() or 'drift' in proc.stderr.lower())
 
@@ -527,3 +543,53 @@ def test_retry_same_ticket_model_after_failure_blocks(tmp_path):
         'type': 'rejected', 'wp': 'WP-001', 'ts': '2026-01-01T00:05:00Z',
     })
     assert predispatch.check(job2, 'WP-001')[:2] == ('ALLOW', [])
+
+
+# --- WP-03: GSD load trace required before a builder dispatch -------------
+
+def test_builder_without_gsd_trace_blocks(tmp_path):
+    _ticket(tmp_path, 'WP-001', gsd=False)
+    decision, reasons, _f = predispatch.check(tmp_path, 'WP-001')
+    assert (decision, reasons) == ('BLOCK', ['GSD missing'])
+
+
+def test_builder_gsd_missing_cli_exit3(tmp_path):
+    _ticket(tmp_path, 'WP-001', gsd=False)
+    proc = subprocess.run([sys.executable, str(PREDISPATCH), str(tmp_path), 'WP-001'],
+                          capture_output=True, text=True, encoding='utf-8',
+                          errors='replace')
+    assert proc.returncode == 3
+    assert proc.stdout.strip() == 'BLOCK WP-001: GSD missing'
+
+
+def test_gsd_trace_without_proven_line_blocks(tmp_path):
+    _ticket(tmp_path, 'WP-001', gsd=False)
+    _gsd_trace(tmp_path, 'WP-001', proven=False)
+    decision, reasons, _f = predispatch.check(tmp_path, 'WP-001')
+    assert (decision, reasons) == ('BLOCK', ['GSD missing'])
+
+
+def test_gsd_trace_allows_builder(tmp_path):
+    _ticket(tmp_path, 'WP-001')  # default: recorded GSD PROVEN trace present
+    assert predispatch.check(tmp_path, 'WP-001')[:2] == ('ALLOW', [])
+
+
+@pytest.mark.parametrize('lane', NON_BUILDER_LANES)
+def test_non_builder_lane_needs_no_gsd_trace(tmp_path, lane):
+    _ticket(tmp_path, 'WP-001', harness='pi', lane=lane, gsd=False)
+    assert predispatch.check(tmp_path, 'WP-001')[:2] == ('ALLOW', [])
+
+
+def test_orchestrator_lane_needs_no_gsd_trace(tmp_path):
+    _ticket(tmp_path, 'WP-001', lane='orchestrator', effort='thinking',
+            skills='fable-loop', gsd=False)
+    assert predispatch.check(tmp_path, 'WP-001')[:2] == ('ALLOW', [])
+
+
+def test_builder_gsd_missing_blocks_even_with_paid_approval(tmp_path):
+    _ticket(tmp_path, 'WP-001', paid='yes', approval='approved', gsd=False)
+    _board(tmp_path, [('WP-001', 'TODO', 0)])
+    _approve(tmp_path, 'WP-001', model='gpt-6.2-sol')
+    decision, reasons, _f = predispatch.check(tmp_path, 'WP-001', guard_fn=lambda: 0)
+    assert decision == 'BLOCK'
+    assert 'GSD missing' in reasons

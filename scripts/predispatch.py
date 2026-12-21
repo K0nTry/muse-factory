@@ -4,7 +4,10 @@
 Checks dispatch fields, the declared harness and lane, the job intent card,
 cost_policy.yaml, concurrent work on BOARD.md, the attempt cap,
 and — for paid tickets only — `usage_picture.py --guard` (BLOCK or UNKNOWN
-stops paid dispatch). Prints ALLOW or BLOCK with reasons; exit 0 on ALLOW,
+stops paid dispatch). Builder lanes additionally require the recorded GSD
+load trace `evidence/gsd-load-WP-nn.txt` carrying a `GSD PROVEN` line
+(supervision_watch --skills output); without it the ticket BLOCKs with
+`GSD missing`. Prints ALLOW or BLOCK with reasons; exit 0 on ALLOW,
 3 on BLOCK. Every check appends one auditable line to the job's
 predispatch.log (timestamp, ticket, model, paid, decision, reasons).
 Free tickets never trigger the usage call.
@@ -149,6 +152,19 @@ def _is_paid(model, free_models=()):
     return name not in free
 
 
+def _gsd_trace_ok(jobdir, wp):
+    """WP-03: the recorded GSD load trace for this ticket's lane —
+    evidence/gsd-load-WP-nn.txt carrying a `GSD PROVEN skill=... path=...`
+    line (supervision_watch --skills output). A declaration is not a trace."""
+    path = Path(jobdir) / 'evidence' / f'gsd-load-{wp}.txt'
+    try:
+        text = path.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return False
+    return any(re.match(r'GSD PROVEN skill=\S+ path=\S+', line)
+               for line in text.splitlines())
+
+
 def _run_guard():
     proc = subprocess.run([sys.executable, str(GUARD_SCRIPT), '--guard'],
                           capture_output=True, text=True, encoding='utf-8',
@@ -212,6 +228,12 @@ def check(jobdir, wp, policy=None, guard_fn=None):
             field_errors.append(f'builder harness {harness} is not allowed')
         reasons += field_errors
         reasons += rules_errors(text)
+        # WP-03: builder lanes dispatch only with a recorded GSD load trace;
+        # orchestrator and non-builder lanes carry their own proof.
+        lane = (fields['Lane'] or '').strip().lower()
+        if lane and lane != 'orchestrator' and lane not in NON_BUILDER_LANES \
+                and not _gsd_trace_ok(jobdir, wp):
+            reasons.append('GSD missing')
     rows = _board_rows(jobdir)
     active_fields = list(_active_ticket_fields(jobdir, rows, wp))
     for name in policy['single_lane_models']:
