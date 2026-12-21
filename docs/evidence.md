@@ -125,3 +125,17 @@ Free builder models only, no paid calls. The job records stay local.
 Proven by this run: the real-owner goal gate, for this owner. Not proven: a
 friend's or any second environment, and the final product. Builder model
 identity rests on the dispatch record and the Return self-report.
+
+## Public claims
+
+Each public result claim in README.md and this file, with its proof: an existing repo path, an existing `path#Heading`, or `not proven yet`.
+
+| claim | source | proof |
+|---|---|---|
+| **Automatic tests:** all 392 passed in a full local check on Windows on 2026-12-19. Python is the language the checks are written in. | README.md | not proven yet |
+| **A real job:** Muse Factory built a small habit-tracker demo for its owner. All 7 of the demo's tests passed. | README.md | docs/evidence.md#Real-owner run (2026-12-14) |
+| 392 tests passing on Windows, on this tree | README.md | not proven yet |
+| Habit-tracker demo. Three planned packages accepted with red-green proof, two of them built in parallel. The integration check caught test pollution, and a corrective package fixed it. Final: 7/7 tests, command-line smoke test exit 0, board DONE, close check OK. The goal was confirmed from the owner's own words; an agent executed the confirm command in the supervised run | README.md | docs/evidence.md#Real-owner run (2026-12-14) |
+| WP-PASS: έκλεισε PASS, Return 7/7, Gate exit 0 (`WP-PASS result=5`), | docs/evidence.md | not proven yet |
+| WP-FAIL: καταγράφηκε FAIL και σταμάτησε, Return 7/7, Gate exit 1 | docs/evidence.md | not proven yet |
+| Equals the tested tree. `pytest -q` 7 passed, CLI on the sample exit 0, secret scan OK, `reconcile --close-check` OK. | docs/evidence.md | not proven yet |
