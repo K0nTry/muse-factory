@@ -29,8 +29,11 @@ DEFAULTS = {
     'single_lane_models': [],
     'forbidden_builder_harnesses': [],
     'free_models': [],
+    'orchestrator_models': ['opencode/muse-ember-1.1-free'],
     'max_concurrent_paid': 1,
     'max_attempts': 2,
+    'max_builders_per_provider': 1,
+    'usage_interruptions_before_muse': 3,
     'usage_guard_block_stops_paid': True,
     'usage_guard_unknown_stops_paid': True,
 }
@@ -144,6 +147,35 @@ def _active_ticket_fields(jobdir, rows, exclude_wp):
             yield ticket_fields(text)
 
 
+def _provider_of(model):
+    """Provider segment of `provider/model`, lowercased; '' when unprefixed."""
+    name = str(model or '').strip().lower()
+    return name.split('/', 1)[0] if '/' in name else ''
+
+
+def effective_attempt_count(events, wp):
+    """Dispatched events that count as attempts: a usage/cooling hit never
+    counts (dispatched events flagged `usage_hit`, and bare `usage_hit`
+    events, are interruptions, not attempts)."""
+    return sum(1 for ev in events
+               if ev.get('type') == 'dispatched' and ev.get('wp') == wp
+               and not ev.get('usage_hit'))
+
+
+def usage_interruptions(events, wp):
+    """Usage hits for wp since the last recorded Muse decision."""
+    n = 0
+    for ev in events:
+        if ev.get('wp') != wp:
+            continue
+        if ev.get('type') == 'muse_decision':
+            n = 0
+        elif ev.get('type') == 'usage_hit' or (
+                ev.get('type') == 'dispatched' and ev.get('usage_hit')):
+            n += 1
+    return n
+
+
 def _is_paid(model, free_models=()):
     if not model:
         return False
@@ -196,8 +228,15 @@ def _intent_errors(jobdir):
             for name in INTENT_SECTIONS if not sections.get(name)]
 
 
-def check(jobdir, wp, policy=None, guard_fn=None):
-    """Return (decision, reasons, fields) for the ticket's declared dispatch."""
+def check(jobdir, wp, policy=None, guard_fn=None, door=False, cooling_fn=None,
+          extra_reasons=()):
+    """Return (decision, reasons, fields) for the ticket's declared dispatch.
+
+    `door=True` (board.py dispatch) adds the door-only rules: at most
+    `max_builders_per_provider` active builder lanes per provider, and the
+    cooling picture via `cooling_fn` (0-arg -> usage_picture guard code).
+    `extra_reasons` carries fence reasons the caller already proved.
+    """
     jobdir = Path(jobdir)
     reasons = []
     fields = ticket_fields('')
@@ -222,6 +261,12 @@ def check(jobdir, wp, policy=None, guard_fn=None):
             skills = re.search(r'^Skills:[ \t]*([^\n]*)', header, re.M)
             if not skills or 'fable-loop' not in re.split(r'[,\s]+', skills[1].lower()):
                 field_errors.append('orchestrator requires Skills: fable-loop')
+            model_low = str(fields['Model'] or '').strip().lower()
+            allowed = [str(m).strip().lower()
+                       for m in policy.get('orchestrator_models', ())]
+            if model_low and (model_low not in allowed if allowed
+                              else 'ember' not in model_low):
+                field_errors.append('orchestrator not Ember')
         elif lane not in NON_BUILDER_LANES and any(
                 harness == name or harness.startswith(name + '-')
                 for name in policy['forbidden_builder_harnesses']):
@@ -242,21 +287,55 @@ def check(jobdir, wp, policy=None, guard_fn=None):
                     for active in [*active_fields, fields])
         if count > 1:
             reasons.append(f'more than one active {name} lane on BOARD including this dispatch')
+    reasons += [str(r) for r in extra_reasons]
+    if door:
+        lane_low = (fields['Lane'] or '').strip().lower()
+        provider = _provider_of(fields['Model'])
+        if (provider and lane_low and lane_low != 'orchestrator'
+                and lane_low not in NON_BUILDER_LANES):
+            try:
+                cap = int(policy.get('max_builders_per_provider', 1))
+            except (TypeError, ValueError):
+                cap = 1
+            n_active = 0
+            for active in active_fields:
+                a_lane = (active.get('Lane') or '').strip().lower()
+                if (a_lane and a_lane != 'orchestrator'
+                        and a_lane not in NON_BUILDER_LANES
+                        and _provider_of(active.get('Model')) == provider):
+                    n_active += 1
+            if n_active >= cap:
+                reasons.append(f'second builder on provider {provider}')
+    if cooling_fn is not None:
+        try:
+            code = cooling_fn()
+        except Exception:
+            code = 4
+        if code == 3:
+            reasons.append('model cooling (usage picture)')
+        elif code != 0:
+            reasons.append('model cooling UNKNOWN (usage picture)')
     row = rows.get(wp)
-    # Attempts from log only (one truth). Missing log => 0 dispatches.
-    try:
-        attempt_n = store.count_events(jobdir, 'dispatched', wp)
-    except ValueError:
-        attempt_n = 0
-        reasons.append('events log broken')
-    if attempt_n >= int(policy['max_attempts']):
-        reasons.append(f"attempt cap reached ({attempt_n}/{policy['max_attempts']})")
+    # Attempts from log only (one truth); usage hits never count as attempts.
     try:
         evs = store.read_events(jobdir)
     except ValueError:
         evs = None
-        if 'events log broken' not in reasons:
-            reasons.append('events log broken')
+        reasons.append('events log broken')
+    if evs is not None:
+        attempt_n = effective_attempt_count(evs, wp)
+    else:
+        attempt_n = 0
+    if attempt_n >= int(policy['max_attempts']):
+        reasons.append(f"attempt cap reached ({attempt_n}/{policy['max_attempts']})")
+    if evs is not None:
+        try:
+            threshold = int(policy.get('usage_interruptions_before_muse', 3))
+        except (TypeError, ValueError):
+            threshold = 3
+        if usage_interruptions(evs, wp) >= threshold:
+            reasons.append(
+                f'Muse decision required after {threshold} usage interruptions')
     if evs is not None and text is not None:
         ticket_path = _find_ticket_path(jobdir, wp)
         ticket_hash = (hashlib.sha256(ticket_path.read_bytes()).hexdigest()
@@ -329,8 +408,12 @@ def _policy_free_models(policy=None):
     return loaded.get('free_models', ())
 
 
-def check_and_log(jobdir, wp, policy=None, guard_fn=None, log_path=None):
-    decision, reasons, fields = check(jobdir, wp, policy=policy, guard_fn=guard_fn)
+def check_and_log(jobdir, wp, policy=None, guard_fn=None, log_path=None,
+                  door=False, cooling_fn=None, extra_reasons=()):
+    decision, reasons, fields = check(jobdir, wp, policy=policy,
+                                      guard_fn=guard_fn, door=door,
+                                      cooling_fn=cooling_fn,
+                                      extra_reasons=extra_reasons)
     target = Path(log_path) if log_path else Path(jobdir) / 'predispatch.log'
     try:
         _append_log(target, wp, fields, decision, reasons, _policy_free_models(policy))

@@ -2,7 +2,10 @@
 single_lane_models: [qwen]
 forbidden_builder_harnesses: [pi]
 free_models: [nvidia/qwen/qwen4-35b-a3b, opencode/muse-ember-1.1-free, opencode/qwen3-coder-free, openrouter/qwen/qwen3-coder:free]
+orchestrator_models: [opencode/muse-ember-1.1-free]
 max_concurrent_paid: 1
 max_attempts: 2
+max_builders_per_provider: 1
+usage_interruptions_before_muse: 3
 usage_guard_block_stops_paid: true
 usage_guard_unknown_stops_paid: true

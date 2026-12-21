@@ -858,9 +858,12 @@ def _refuse_tampered_log(job):
 
 
 def _dispatch_count(job, wp):
-    """Number of dispatches (RUNNING entries) for wp, from the log."""
+    """Attempts for wp from the log: dispatched events, minus usage hits
+    (a cooling/usage interruption never counts as an attempt)."""
     try:
-        return store.count_events(job, 'dispatched', wp)
+        return sum(1 for e in store.read_events(job)
+                   if e.get('type') == 'dispatched' and e.get('wp') == wp
+                   and not e.get('usage_hit'))
     except ValueError:
         return 0
 
@@ -1768,6 +1771,314 @@ def cmd_plan(args):
     return 0
 
 
+def _permission_leaf_values(node):
+    if isinstance(node, dict):
+        for value in node.values():
+            yield from _permission_leaf_values(value)
+    elif isinstance(node, (list, tuple)):
+        for value in node:
+            yield from _permission_leaf_values(value)
+    else:
+        yield node
+
+
+def _fence_reasons(worktree, runtime_mode, interaction_mode):
+    """Fence prevention for a dispatch thread: runtimeMode full-access +
+    interactionMode default, and the worktree permission config allow/deny
+    only — any `ask` (or other) value BLOCKs. A missing config is written
+    allow-only so the fence is explicit, never implicit."""
+    reasons = []
+    if str(runtime_mode or '').strip().lower() != 'full-access':
+        reasons.append(f'fence runtimeMode must be full-access (got {runtime_mode})')
+    if str(interaction_mode or '').strip().lower() != 'default':
+        reasons.append(f'fence interactionMode must be default (got {interaction_mode})')
+    cfg = Path(worktree) / '.opencode' / 'opencode.json'
+    if cfg.is_file():
+        try:
+            data = json.loads(cfg.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return reasons + ['fence permission config unreadable']
+        for value in _permission_leaf_values(data.get('permission', {})):
+            text = str(value).strip().lower()
+            if text == 'ask':
+                reasons.append('fence permission ask BLOCKs (allow/deny only)')
+                break
+            if text not in ('allow', 'deny'):
+                reasons.append(f'fence permission {text!r} BLOCKs (allow/deny only)')
+                break
+    else:
+        try:
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text(json.dumps({'permission': {'*': 'allow'}}) + '\n',
+                           encoding='utf-8')
+        except OSError as exc:
+            reasons.append(f'fence permission config unwritable: {exc}')
+    return reasons
+
+
+def _ensure_worktree(repo, worktree, branch, base):
+    """Create (or reuse) the lane worktree. Returns '' or a BLOCK reason."""
+    worktree = Path(worktree)
+    if worktree.is_dir():
+        rc, out, _err = _git_run(worktree, 'rev-parse', '--is-inside-work-tree')
+        if rc == 0 and out == 'true':
+            return ''
+        return f'worktree path exists but is not a git worktree: {worktree}'
+    if not repo:
+        return 'no repo given (pass --repo or run inside the package repo)'
+    rc, _out, err = _git_run(repo, 'worktree', 'add', '-q', '-b', branch,
+                             str(worktree), base)
+    if rc != 0:
+        # Branch may already exist (retry lane): attach without -b.
+        rc, _out, err = _git_run(repo, 'worktree', 'add', '-q',
+                                 str(worktree), branch)
+    return '' if rc == 0 else f'git worktree add failed: {err}'
+
+
+def _save_loser_patch(job, wp, worktree):
+    """Loser-lane convention: work from a lane that lost a duplicate-lane
+    BLOCK is saved as a patch at runs/<job>/rejected/<WP>-loser.patch."""
+    rdir = Path(job) / 'rejected'
+    rdir.mkdir(parents=True, exist_ok=True)
+    path = rdir / f'{wp}-loser.patch'
+    parts = []
+    rc, out, _err = _git_run(worktree, 'diff', 'HEAD', '--')
+    if rc == 0 and out:
+        parts.append(out)
+    rc, out, _err = _git_run(worktree, 'ls-files', '--others', '--exclude-standard')
+    if rc == 0:
+        for name in out.splitlines():
+            if not name.strip():
+                continue
+            parts.append(f'--- untracked: {name}')
+            try:
+                parts.append((Path(worktree) / name).read_text(
+                    encoding='utf-8', errors='replace'))
+            except OSError:
+                pass
+    path.write_text('\n'.join(parts) + ('\n' if parts else ''), encoding='utf-8')
+    return path
+
+
+def _open_t3_thread(wp, model, lane, permissions, opener=None):
+    """Open the lane's T3 thread through the injectable opener seam.
+
+    Priority: an in-process `opener` callable, then env overrides
+    (`FACTORY_T3_THREAD_ID`, a stub-evidence JSON file, an opener command
+    whose stdout JSON carries the thread id, or `FACTORY_T3_STUB=1`).
+    No endpoint is invented here, so tests and offline runs never touch
+    the network; without a configured opener the door BLOCKs closed.
+    """
+    if opener is not None:
+        result = opener({'wp': wp, 'model': model, 'lane': lane,
+                         'permissions': permissions})
+        if isinstance(result, dict):
+            thread_id = (result.get('threadId') or result.get('thread_id')
+                         or result.get('id') or '')
+        else:
+            thread_id = str(result or '')
+        if thread_id.strip():
+            return thread_id.strip()
+        raise RuntimeError('T3 opener returned no thread id')
+    env_thread = os.environ.get('FACTORY_T3_THREAD_ID', '').strip()
+    if env_thread:
+        return env_thread
+    stub_file = os.environ.get('FACTORY_T3_STUB_FILE', '').strip()
+    if stub_file:
+        data = json.loads(Path(stub_file).read_text(encoding='utf-8'))
+        thread_id = str(data.get('threadId') or data.get('thread_id')
+                        or data.get('id') or '').strip()
+        if thread_id:
+            return thread_id
+        raise RuntimeError('T3 stub file carries no thread id')
+    open_cmd = os.environ.get('FACTORY_T3_OPEN_CMD', '').strip()
+    if open_cmd:
+        import shlex
+        proc = subprocess.run(shlex.split(open_cmd), capture_output=True,
+                              text=True, encoding='utf-8', errors='replace',
+                              timeout=60)
+        if proc.returncode != 0:
+            raise RuntimeError(f'T3 opener command failed: {proc.stderr.strip()}')
+        data = json.loads(proc.stdout)
+        thread_id = str(data.get('threadId') or data.get('thread_id')
+                        or data.get('id') or '').strip()
+        if thread_id:
+            return thread_id
+        raise RuntimeError('T3 opener command returned no thread id')
+    if os.environ.get('FACTORY_T3_STUB', '').strip().lower() in ('1', 'true'):
+        return f'stub-{wp.lower()}'
+    raise RuntimeError(
+        'T3 opener not configured (set FACTORY_T3_THREAD_ID, '
+        'FACTORY_T3_STUB_FILE or FACTORY_T3_OPEN_CMD; tests use the stub)')
+
+
+def _cooling_code(model):
+    """Usage-picture guard code for the door: stub seam first, then the
+    real local picture for claude/codex models; other providers have no
+    local picture and cool down through predispatch's paid guard."""
+    stub = os.environ.get('FACTORY_COOLING_STUB', '').strip().lower()
+    if stub in ('block', '3'):
+        return 3
+    if stub in ('allow', '0'):
+        return 0
+    if stub in ('unknown', '4'):
+        return 4
+    name = str(model or '').lower()
+    provider = None
+    if 'claude' in name:
+        provider = 'claude'
+    elif 'codex' in name:
+        provider = 'codex'
+    if provider is None:
+        return 0
+    guard = Path(__file__).resolve().parent / 'usage_picture.py'
+    try:
+        proc = subprocess.run([sys.executable, str(guard), '--guard',
+                               '--provider', provider], capture_output=True,
+                              text=True, encoding='utf-8', errors='replace',
+                              timeout=30)
+        return proc.returncode
+    except (OSError, subprocess.SubprocessError):
+        return 4
+
+
+def cmd_dispatch(args, opener=None):
+    """The door for every lane: worktree + T3 thread + fence + predispatch.
+
+    BLOCKs (exit 3) on cooling, a second qwen lane, a second builder on
+    the same provider, a non-Ember orchestrator, or a fence violation.
+    An ALLOW is logged in predispatch.log by predispatch itself. On ALLOW
+    one `dispatched` event records repo/branch/base, model, the T3 thread
+    id and the thread permissions, and the board row goes RUNNING.
+    A cooling BLOCK records a `usage_hit` event (never an attempt); after
+    the policy threshold of interruptions the STATE text and the events
+    log require a Muse decision (`--muse-decision` records it).
+    Loser-lane work on a duplicate-lane BLOCK is saved as
+    runs/<job>/rejected/<WP>-loser.patch.
+    """
+    job = Path(args.jobdir)
+    board_path = job / 'BOARD.md'
+    if not board_path.is_file():
+        print(f'error: board missing: {board_path}', file=sys.stderr)
+        return 2
+    log_err = _require_log_ok(job)
+    if log_err:
+        print(f'error: {log_err}', file=sys.stderr)
+        return 2
+    rows = parse_board(board_path)
+    row = next((r for r in rows if r['wp'] == args.wp), None)
+    if row is None:
+        print(f'error: unknown WP: {args.wp}', file=sys.stderr)
+        return 2
+    ls = _log_row_state(job, args.wp)
+    if ls['status'] != 'TODO':
+        print(f'error: dispatch needs a TODO row for {args.wp} (now {ls["status"]})',
+              file=sys.stderr)
+        return 1
+    if _refuse_goal(job):
+        return 2
+    ticket_path = job / 'tickets' / f'{args.wp}.md'
+    model, lane = '', ''
+    if ticket_path.is_file():
+        from ticket_lint import ticket_fields
+        fields = ticket_fields(ticket_path.read_text(encoding='utf-8',
+                                                     errors='replace'))
+        model = fields.get('Model') or ''
+        lane = fields.get('Lane') or ''
+    repo = args.repo
+    if not repo:
+        rc, out, _err = _git_run(job, 'rev-parse', '--show-toplevel')
+        repo = out if rc == 0 else ''
+    if not repo:
+        _top, _branch, _head = _git_cwd_info()
+        repo = _top or ''
+    worktree = Path(args.worktree) if args.worktree else (
+        Path.cwd() / f'{args.wp.lower()}-worktree')
+    branch = args.branch or f'work/{args.wp.lower()}'
+    err = _ensure_worktree(repo, worktree, branch, args.base or 'HEAD')
+    if err:
+        print(f'BLOCK {args.wp}: {err}', file=sys.stderr)
+        return 3
+    fence = _fence_reasons(worktree, args.runtime_mode, args.interaction_mode)
+    if args.muse_decision:
+        store.append(job, {'type': 'muse_decision', 'wp': args.wp,
+                           'decision': args.muse_decision, 'ts': now_iso()})
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import predispatch
+    decision, reasons, _fields = predispatch.check_and_log(
+        job, args.wp, door=True, cooling_fn=lambda: _cooling_code(model),
+        extra_reasons=fence)
+    if decision == 'BLOCK':
+        joined = ' '.join(reasons).lower()
+        if 'cooling' in joined or 'usage guard' in joined:
+            store.append(job, {'type': 'usage_hit', 'wp': args.wp,
+                               'reason': 'model cooling', 'model': model,
+                               'ts': now_iso()})
+            threshold = 3
+            try:
+                threshold = int(predispatch.load_policy().get(
+                    'usage_interruptions_before_muse', 3))
+            except Exception:
+                pass
+            if predispatch.usage_interruptions(_events(job), args.wp) >= threshold:
+                state = job / 'STATE.md'
+                line = (f'Usage interruptions for {args.wp}: '
+                        'Muse decision required (see events.jsonl usage_hit).')
+                try:
+                    text = state.read_text(encoding='utf-8') if state.is_file() else ''
+                    if line not in text:
+                        with open(state, 'a', encoding='utf-8') as fh:
+                            fh.write(line + '\n')
+                except OSError:
+                    pass
+        if ('more than one active' in joined
+                or 'second builder on provider' in joined):
+            try:
+                patch = _save_loser_patch(job, args.wp, worktree)
+                print(f'loser patch: {patch}', file=sys.stderr)
+            except OSError as exc:
+                print(f'warning: cannot save loser patch: {exc}', file=sys.stderr)
+        print(f"BLOCK {args.wp}: {'; '.join(reasons)}", file=sys.stderr)
+        return 3
+    permissions = {'runtimeMode': args.runtime_mode,
+                   'interactionMode': args.interaction_mode}
+    try:
+        thread_id = _open_t3_thread(args.wp, model, lane, permissions, opener)
+    except Exception as exc:
+        print(f'BLOCK {args.wp}: {exc}', file=sys.stderr)
+        return 3
+    _rc, head_sha, _err = _git_run(worktree, 'rev-parse', 'HEAD')
+    _rc, branch_now, _err = _git_run(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')
+    cur_hash = (hashlib.sha256(ticket_path.read_bytes()).hexdigest()
+                if ticket_path.is_file() else '')
+    with store.lock(job):
+        dc = _dispatch_count(job, args.wp)
+        store.append(job, {
+            'type': 'dispatched', 'wp': args.wp,
+            'repo': str(worktree), 'branch': branch_now or branch,
+            'base': head_sha, 'ticket': cur_hash,
+            'owner': args.owner or '-', 'attempt': dc + 1,
+            'model': model, 'thread_id': thread_id,
+            'permissions': permissions, 'worktree': str(worktree),
+            'ts': now_iso()})
+        plan = load_plan(job)
+        rows2 = parse_board(board_path)
+        for rr in rows2:
+            ls2 = _log_row_state(job, rr['wp'])
+            rr['status'] = ls2['status']
+            rr['attempt'] = ls2['attempt']
+            rr['owner'] = ls2['owner']
+            rr['note'] = ls2['note']
+            if rr['wp'] == args.wp:
+                rr['updated'] = now_iso()
+            if plan is not None:
+                tickets, _flags = parse_tickets(job)
+                rr['ticket'] = ticket_state(rr['wp'], tickets, plan)
+        write_board(board_path, rows2)
+    print(f'DISPATCHED {args.wp} thread={thread_id} worktree={worktree}')
+    return 0
+
+
 def cmd_transition(args):
     job = Path(args.jobdir)
     board_path = job / 'BOARD.md'
@@ -1964,6 +2275,18 @@ def main(argv=None):
                        help='the only path to DONE: mechanical proof of one package')
     p.add_argument('jobdir')
     p.add_argument('wp')
+    p = sub.add_parser('dispatch',
+                       help='the door: worktree + T3 thread + fence + predispatch ALLOW')
+    p.add_argument('jobdir')
+    p.add_argument('wp')
+    p.add_argument('--repo', default=None)
+    p.add_argument('--worktree', default=None)
+    p.add_argument('--branch', default=None)
+    p.add_argument('--base', default='HEAD')
+    p.add_argument('--runtime-mode', default='full-access')
+    p.add_argument('--interaction-mode', default='default')
+    p.add_argument('--owner', default=None)
+    p.add_argument('--muse-decision', default=None)
     args = parser.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -1985,6 +2308,8 @@ def main(argv=None):
         return cmd_report(args)
     if args.command == 'accept':
         return cmd_accept(args)
+    if args.command == 'dispatch':
+        return cmd_dispatch(args)
     return cmd_transition(args)
 
 
