@@ -1323,6 +1323,22 @@ def cmd_confirm_goal(args):
     return 0
 
 
+def cmd_restart(args):
+    """WP-08: record one Muse restart for a stuck lane (no automatic retry)."""
+    job = Path(args.jobdir)
+    wp = args.wp
+    by = str(getattr(args, 'by', None) or 'muse').strip() or 'muse'
+    ev = {
+        'type': 'restart', 'wp': wp, 'by': by,
+        'mode': 'restart', 'ts': now_iso(),
+        'note': 't3_thread_send mode restart (one restart only)',
+    }
+    with store.lock(job):
+        store.append(job, ev)
+    print(f'RESTART {wp} by={by} mode=restart')
+    return 0
+
+
 def cmd_approve(args):
     job = Path(args.jobdir)
     wp = args.wp
@@ -2289,6 +2305,11 @@ def main(argv=None):
     p.add_argument('--model', required=True)
     p.add_argument('--scope', default=None)
     p.add_argument('--words', required=True)
+    p = sub.add_parser('restart',
+                       help='WP-08: record one Muse restart for a stuck lane')
+    p.add_argument('jobdir')
+    p.add_argument('wp')
+    p.add_argument('--by', default='muse')
     p = sub.add_parser('status')
     p.add_argument('jobdir')
     p = sub.add_parser('report',
@@ -2331,6 +2352,8 @@ def main(argv=None):
         return cmd_confirm_goal(args)
     if args.command == 'approve':
         return cmd_approve(args)
+    if args.command == 'restart':
+        return cmd_restart(args)
     if args.command == 'status':
         return cmd_status(args)
     if args.command == 'report':
