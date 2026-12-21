@@ -126,6 +126,16 @@ Proven by this run: the real-owner goal gate, for this owner. Not proven: a
 friend's or any second environment, and the final product. Builder model
 identity rests on the dispatch record and the Return self-report.
 
+## Real proof job: what is claimed and its limits
+
+Real use is proven only for one real job, on this computer (job `real-proof-1`; its records stay local). For that job, `python scripts/proof_check.py unattended <job folder>` printed `VERDICT PASS owner_messages=0 owner_clicks=0 faults=9/9`. Limits that stay visible:
+
+- **Approval card:** during the approval drill the approval card was shown to the owner twice in the T3 app. Muse Factory can interrupt a lane parked on an approval card within 60 seconds but cannot hide the card, so zero owner contact is not proven yet.
+- **Second check:** done by the same model family, not an independent one.
+- **Not exercised in that run:** the text station (Pi), live watching and the delivery test.
+- **Roles:** the builder also acted as orchestrator.
+- **Nothing left the computer:** nothing was pushed, merged or sent anywhere. The cleanup of old leftovers is not approved and untouched.
+
 ## Public claims
 
 Each public result claim in README.md and this file, with its proof: an existing repo path, an existing `path#Heading`, or `not proven yet`.
