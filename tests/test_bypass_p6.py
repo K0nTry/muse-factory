@@ -139,9 +139,13 @@ def test_5_run_ledger_shrunk():
 
 
 def test_6_pi_templates():
-    """plan-mode-fable.md is gone, ticket-split-astra.md is a short prompt that
-    points at the templates instead of duplicating the ticket skeleton."""
-    assert not (ROOT / 'optional/pi/templates/plan-mode-fable.md').exists()
+    """plan-mode-fable.md is back under its old name at <=45 lines, and
+    ticket-split-astra.md is a short prompt that points at the templates
+    instead of duplicating the ticket skeleton."""
+    fable = ROOT / 'optional/pi/templates/plan-mode-fable.md'
+    assert fable.is_file(), 'plan-mode-fable.md must exist under its old name'
+    lines = len(_read(fable).splitlines())
+    assert lines <= 45, f'plan-mode-fable.md is {lines} lines'
     astra = ROOT / 'optional/pi/templates/ticket-split-astra.md'
     assert astra.is_file(), 'ticket-split-astra.md must stay'
     text = _read(astra)

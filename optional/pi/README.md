@@ -1,16 +1,16 @@
-# optional/pi — Pi core text station (default OFF)
+# optional/pi — Pi core text station
 
 Pi is the core text station for ticket splitting: Pi / Step 5 writes the
 tickets, instead of the default free-model split. This folder holds prompt
-templates only. Nothing in `core/`, `scripts/`, or `adapter/` references it,
-and no setup or friend flow reads it — the layer is off by default and stays
-inert until a human opts in.
+templates only. Nothing in `core/`, `scripts/`, or `adapter/` references them
+programmatically; Pi is a locked station of the flow below, and no setup or
+friend flow reads this folder.
 
 ## The locked flow
 
 1. Muse states the goal (one plain paragraph, `templates/SPEC.md`).
-2. The architect station writes the locked PLAN directly in the exact format of
-   `templates/PLAN.md` (no separate plan-mode prompt file).
+2. The architect station writes the locked PLAN with the plan-mode prompt
+   `templates/plan-mode-fable.md`, in the exact format of `templates/PLAN.md`.
 3. Pi / Step 5 writes one ticket per package with the ticket-split template
    below, in the exact format of `templates/ticket.md`.
    Right after writing tickets, Pi/splitter runs `python scripts/board.py init runs/<job>` — a Muse Factory core
@@ -40,6 +40,7 @@ changed, and DONE is never rewritten — changes go in a new WP. Canonical:
 
 | File | Use |
 |---|---|
+| `optional/pi/templates/plan-mode-fable.md` | Fable-style plan-mode prompt: Muse goal -> locked PLAN. |
 | `optional/pi/templates/ticket-split-astra.md` | Astra-style ticket-split prompt: locked PLAN -> Muse Factory tickets. |
 
 ## Sources
@@ -66,13 +67,6 @@ PASS is required: milestone, gate and may-touch present, at most 5 tasks, no
 frozen or out-of-milestone path, and every plan check covered with identical
 text. A failed split is resent with the lint errors (one retry, with a
 rotated model); two failures go to the supervisor. This layer adds no new check.
-
-## Default off — how to opt in
-
-1. Copy the folder into the target job's records, or reference it by path.
-2. Record in the job STATE that the Pi layer was used for the split.
-3. Delete it, or skip it, and the default free-model split with the same lint
-   check runs exactly as before.
 
 ## Boundaries
 
