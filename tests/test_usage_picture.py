@@ -86,3 +86,57 @@ def test_malformed_json_unknown_exit4(tmp_path, capsys):
     assert code == 4
     assert "UNKNOWN claude" in out
     assert "UNKNOWN codex" in out
+
+
+def test_guard_provider_claude_unknown_codex_does_not_block(tmp_path, capsys):
+    _write_claude(tmp_path)  # low usage; no codex source at all
+    code = usage_picture.main(["--guard", "--provider", "claude"], home=tmp_path)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "ALLOW claude five_hour 10% resets" in out
+    assert "ALLOW claude seven_day 10% resets" in out
+    assert "codex" not in out
+    code = usage_picture.main(["--guard", "--provider=claude"], home=tmp_path)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "codex" not in out
+
+
+def test_guard_provider_claude_ignores_blocking_codex(tmp_path, capsys):
+    _write_claude(tmp_path)
+    _write_codex(tmp_path, primary=93, secondary=93)
+    code = usage_picture.main(["--guard", "--provider", "claude"], home=tmp_path)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "codex" not in out and "BLOCK" not in out
+
+
+def test_picture_one_line_per_model_ready_unknown(tmp_path, capsys):
+    _write_claude(tmp_path)  # no codex source
+    code = usage_picture.main([], home=tmp_path)
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 0
+    assert lines == ["claude: ready", "codex: UNKNOWN"]
+
+
+def test_picture_cooling_until_latest_cooling_reset(tmp_path, capsys):
+    soon = (_NOW + timedelta(hours=2)).isoformat()
+    (tmp_path / ".claude.json").write_text(json.dumps({
+        "cachedUsageUtilization": {"utilization": {
+            "five_hour": {"utilization_precise": 95, "resets_at": soon},
+            "seven_day": {"utilization_precise": 95, "resets_at": RESET},
+        }},
+    }), encoding="utf-8")
+    _write_codex(tmp_path)
+    code = usage_picture.main([], home=tmp_path)
+    lines = capsys.readouterr().out.strip().splitlines()
+    until = datetime.fromisoformat(RESET).strftime("%H:%M")
+    assert code == 0
+    assert lines == [f"claude: COOLING until {until}", "codex: ready"]
+
+
+def test_picture_both_unknown_exit2(tmp_path, capsys):
+    code = usage_picture.main([], home=tmp_path)
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 2
+    assert lines == ["claude: UNKNOWN", "codex: UNKNOWN"]

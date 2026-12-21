@@ -7,10 +7,13 @@ Real local sources only:
 - Codex: latest ~/.codex/sessions/**/rollout-*.jsonl event payload
   rate_limits (primary=5h window, secondary=week, used_percent, resets_at epoch)
 
-Prints percentages only - no account ids, tokens, or session content.
-Unknown source prints UNKNOWN. Exit 0 if at least one source read, else 2.
+Prints percentages only in --guard mode - no account ids, tokens, or
+session content. Default mode prints one line per model: ready,
+COOLING until HH:MM (UTC, any window >=90%), or UNKNOWN; exit 0 if at
+least one model is known, else 2.
 --guard mode: ALLOW|BLOCK|UNKNOWN lines per window, BLOCK at >=90%;
 exit 3 if any BLOCK, else 4 if any UNKNOWN, else 0.
+--guard --provider <name> judges only that provider's windows.
 """
 import glob
 import json
@@ -121,55 +124,91 @@ def _source_stale(path, now):
     return (now.timestamp() - mtime) > 24 * 3600
 
 
-def _guard(home=None):
-    claude_pic, claude_path = _claude_picture_full(home)
-    codex_pic, codex_path = _codex_picture_full(home)
+_WINDOWS = {
+    "claude": ("five_hour", "seven_day"),
+    "codex": ("primary_5h", "secondary_week"),
+}
+
+
+def _guard(home=None, provider=None):
+    provider = str(provider).lower() if provider is not None else None
+    if provider and provider not in _WINDOWS:
+        print(f"UNKNOWN {provider} ? resets ?")
+        return 4
+    claude_pic, claude_path = (
+        _claude_picture_full(home) if provider in (None, "claude") else (None, None))
+    codex_pic, codex_path = (
+        _codex_picture_full(home) if provider in (None, "codex") else (None, None))
     pictures = {"claude": claude_pic, "codex": codex_pic}
     sources = {"claude": claude_path, "codex": codex_path}
-    windows = {
-        "claude": ("five_hour", "seven_day"),
-        "codex": ("primary_5h", "secondary_week"),
-    }
     now = datetime.now(timezone.utc)
     blocked = unknown = False
-    for provider, names in windows.items():
-        pic = pictures[provider]
-        stale_source = _source_stale(sources[provider], now)
+    for prov, names in _WINDOWS.items():
+        if provider and prov != provider:
+            continue
+        pic = pictures[prov]
+        stale_source = _source_stale(sources[prov], now)
         for window in names:
             entry = pic.get(window) if pic else None
             pct = entry[0] if entry else None
             try:
                 value = float(pct)
             except (TypeError, ValueError):
-                print(f"UNKNOWN {provider} {window} ? resets ?")
+                print(f"UNKNOWN {prov} {window} ? resets ?")
                 unknown = True
                 continue
             reset_dt = _parse_reset(entry[1] if entry else None)
             if stale_source or reset_dt is None or reset_dt <= now:
-                print(f"UNKNOWN {provider} {window} ? resets ?")
+                print(f"UNKNOWN {prov} {window} ? resets ?")
                 unknown = True
                 continue
             status = "BLOCK" if value >= 90 else "ALLOW"
             blocked = blocked or status == "BLOCK"
-            print(f"{status} {provider} {window} {pct}% resets {entry[1] or '?'}")
+            print(f"{status} {prov} {window} {pct}% resets {entry[1] or '?'}")
     return 3 if blocked else 4 if unknown else 0
+
+
+def _model_status(pic, path, windows, now):
+    """One-line status for a model, mirroring _guard's UNKNOWN rules."""
+    if not pic or _source_stale(path, now):
+        return "UNKNOWN", False
+    cooling_until = None
+    for window in windows:
+        entry = pic.get(window)
+        pct = entry[0] if entry else None
+        try:
+            value = float(pct)
+        except (TypeError, ValueError):
+            return "UNKNOWN", False
+        reset_dt = _parse_reset(entry[1] if entry else None)
+        if reset_dt is None or reset_dt <= now:
+            return "UNKNOWN", False
+        if value >= 90 and (cooling_until is None or reset_dt > cooling_until):
+            cooling_until = reset_dt
+    if cooling_until is not None:
+        return f"COOLING until {cooling_until.strftime('%H:%M')}", True
+    return "ready", True
 
 
 def main(argv=None, home=None):
     if argv is None:
         argv = sys.argv[1:]
     if "--guard" in argv:
-        return _guard(home)
-    found = 0
-    for label, fn in (("claude", claude_picture), ("codex", codex_picture)):
-        pic = fn(home)
-        if not pic:
-            print(f"{label}: UNKNOWN")
-            continue
-        found += 1
-        for window, (pct, reset) in pic.items():
-            print(f"{label} {window}: {pct}% used, resets {reset}")
-    return 0 if found else 2
+        provider = None
+        for i, arg in enumerate(argv):
+            if arg == "--provider" and i + 1 < len(argv):
+                provider = argv[i + 1]
+            elif arg.startswith("--provider="):
+                provider = arg.split("=", 1)[1]
+        return _guard(home, provider)
+    now = datetime.now(timezone.utc)
+    known = 0
+    for label, fn in (("claude", _claude_picture_full), ("codex", _codex_picture_full)):
+        pic, path = fn(home)
+        status, is_known = _model_status(pic, path, _WINDOWS[label], now)
+        print(f"{label}: {status}")
+        known += is_known
+    return 0 if known else 2
 
 
 if __name__ == "__main__":
