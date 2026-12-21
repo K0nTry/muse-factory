@@ -130,7 +130,7 @@ identity rests on the dispatch record and the Return self-report.
 
 Real use is proven only for one real job, on this computer (job `real-proof-1`; its records stay local). For that job, `python scripts/proof_check.py unattended <job folder>` printed `VERDICT PASS owner_messages=0 owner_clicks=0 faults=9/9`. Limits that stay visible:
 
-- **Approval card:** during the approval drill the approval card was shown to the owner twice in the T3 app. Muse Factory can interrupt a lane parked on an approval card within 60 seconds but cannot hide the card, so zero owner contact is not proven yet.
+- **Approval drill:** a lane that parked on an approval request was interrupted and a duplicate lane finished its work; no owner click was recorded.
 - **Second check:** done by the same model family, not an independent one.
 - **Not exercised in that run:** the text station (Pi), live watching and the delivery test.
 - **Roles:** the builder also acted as orchestrator.
