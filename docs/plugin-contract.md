@@ -27,13 +27,14 @@ Notes that match the scripts:
 - `failure_card.py`: `--help` is a required field holding the help request text, not argparse's help flag. All four fields must be non-empty. The card is always printed to stdout; `--out FILE` additionally writes the same card to `FILE`. `-h` and bare `--help` are usage errors (exit 2).
 - `return_check.py`: a missing file or unreadable input raises; an `HONEST_FAIL` still requires a well-formed Return.
 - Exit-code convention across the plugin: 0 means the check passed or the command succeeded; 1 means the check ran and found a problem (or a wrapped command failed); 2 means usage, missing input, refusal, or a distinct negative state (`heartbeat` MISSING, `return_check` HONEST_FAIL); 3 means `board` supervision lost or a `usage_picture --guard` BLOCK; 4 is a `usage_picture --guard` UNKNOWN. `gate.py` non-`--red-green` mode propagates the wrapped command's own exit code and reports timeout as 124.
+- Wake-up measurement (`docs/wakeup-protocol.md`) runs outside the plugin: no Muse Factory code runs during a trial; the deadline is measured in the owner's channel and the recorded CSV is judged by `scripts/proof_check.py wakeup`.
 
 ## What the plugin never does
 
 - Never pushes, merges, rebases, resets, or touches the default branch; those are outside the plugin (see `AGENTS.md`).
 - Never confirms a goal on another agent's behalf: `confirm-goal` is run by Muse from the owner's own words.
 - Never writes secrets or personal paths into tracked files; `scripts/secret_scan.py` checks common patterns but is not proof that none exist.
-- Never adds network calls or model calls inside scripts.
+- Never adds network calls or model calls inside scripts: the predispatch/board door opens a T3 thread on the owner's T3, while the scripts stay model-free.
 - Never makes a claim count as evidence: a Gate must fail on the base and pass on the head, and `return_check.py` must accept the Return.
 
 ## Failure Card
