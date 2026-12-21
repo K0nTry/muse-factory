@@ -992,6 +992,30 @@ def _proof_reasons(job, wp, repo, branch, base, head, ticket_path, return_path,
     return (reasons, proof)
 
 
+def _gsd_trace_missing_reason(job, wp, ticket_path):
+    """WP-03: a builder-lane (canonical Rules) accept also requires the
+    recorded GSD load trace under evidence/, not the gsd= declaration alone.
+    Returns a reason string when the trace is missing or has no PROVEN
+    line, else None. Non-builder lanes are owned by return_check."""
+    try:
+        text = Path(ticket_path).read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return None
+    from ticket_lint import canonical_rules, rules_block
+    if rules_block(text) != canonical_rules():
+        return None
+    trace = Path(job) / 'evidence' / f'gsd-load-{wp}.txt'
+    try:
+        recorded = trace.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        recorded = ''
+    if any(re.match(r'GSD PROVEN skill=\S+ path=\S+', line)
+           for line in recorded.splitlines()):
+        return None
+    return (f'GSD session evidence missing: evidence/gsd-load-{wp}.txt '
+            '(record the supervision_watch --skills GSD PROVEN line)')
+
+
 def _accept_proof(job, wp, row, ticket_path, return_path):
     """Everything `accept` must prove before DONE. Returns
     (reasons, proof, refs); empty reasons = proven, refs = (repo, branch,
@@ -1034,6 +1058,10 @@ def _accept_proof(job, wp, row, ticket_path, return_path):
         if current != dispatched['ticket']:
             reasons.append('ticket hash differs from the dispatch-time ticket '
                            'hash (ticket amended after dispatch)')
+    if ticket_path.is_file():
+        gsd_reason = _gsd_trace_missing_reason(job, wp, ticket_path)
+        if gsd_reason:
+            reasons.append(gsd_reason)
     if reasons:
         return (reasons, {}, (repo, branch, base, head))
     proof_reasons, proof = _proof_reasons(job, wp, repo, branch, base, head,

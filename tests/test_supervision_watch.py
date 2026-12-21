@@ -520,6 +520,19 @@ def test_skills_failed_read_is_not_evidence(tmp_path, capsys):
     assert capsys.readouterr().out == 'GSD MISSING session=ses_gsd\n'
 
 
+def test_skills_edit_content_is_not_evidence(tmp_path, capsys):
+    # A GSD path inside edit/write content is a mention, never a load read.
+    skill_path = str(tmp_path / 'work' / '.opencode' / 'skills' / 'gsd-fast' / 'SKILL.md')
+    part = ('ses_gsd', 'tool', 0, json.dumps({
+        'type': 'tool', 'name': 'edit',
+        'state': {'status': 'completed',
+                  'input': {'filePath': str(tmp_path / 'notes.md'),
+                            'content': f'GSD PROVEN skill=gsd-fast path={skill_path}\n'}}}), 0)
+    db = _skills_db(tmp_path, [part])
+    assert main(['--db', str(db), '--skills', 'ses_gsd']) == 1
+    assert capsys.readouterr().out == 'GSD MISSING session=ses_gsd\n'
+
+
 def test_skills_missing_db_exit2(tmp_path):
     assert main(['--db', str(tmp_path / 'nope.db'), '--skills', 'ses_gsd']) == 2
 

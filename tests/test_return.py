@@ -53,9 +53,41 @@ def test_accept():
     assert check(TICKET, GOOD, ["scripts/return_check.py"]) == ("ACCEPT", [])
 
 
-def test_canonical_accepts_named_gsd_core():
-    named = GOOD.replace("gsd=core", "gsd=core:gsd-execute-phase")
+def test_canonical_accepts_named_gsd_core_with_session():
+    named = GOOD.replace("gsd=core", "gsd=core:gsd-execute-phase session=sess_fixture01")
     assert check(CANONICAL_TICKET, named) == ("ACCEPT", [])
+
+
+def test_canonical_rejects_gsd_declaration_without_session():
+    # WP-03: the gsd= declaration alone is not proof; session evidence is required.
+    named = GOOD.replace("gsd=core", "gsd=core:gsd-execute-phase")
+    verdict, reasons = check(CANONICAL_TICKET, named)
+    assert verdict == "REJECT"
+    assert reasons == ["GSD session evidence missing: lane stop"]
+
+
+def test_canonical_honest_fail_needs_no_session_evidence():
+    named = make_return(status="FAIL").replace("gsd=core", "gsd=core:gsd-execute-phase")
+    assert check(CANONICAL_TICKET, named) == ("HONEST_FAIL", [])
+
+
+def test_board_accept_requires_recorded_gsd_trace(tmp_path):
+    # WP-03: board accept demands the recorded session trace, not the declaration.
+    import board
+    ticket = tmp_path / "tickets" / "WP-09.md"
+    ticket.parent.mkdir(parents=True)
+    ticket.write_text(CANONICAL_TICKET, encoding="utf-8")
+    reason = board._gsd_trace_missing_reason(tmp_path, "WP-09", ticket)
+    assert reason is not None and "gsd-load-WP-09.txt" in reason
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    (evidence / "gsd-load-WP-09.txt").write_text(
+        "GSD PROVEN skill=gsd-fast path=C:/work/skills/gsd-fast/SKILL.md\n",
+        encoding="utf-8")
+    assert board._gsd_trace_missing_reason(tmp_path, "WP-09", ticket) is None
+    # A non-canonical (non-builder) ticket is owned by return_check, not by the trace door.
+    ticket.write_text(TICKET, encoding="utf-8")
+    assert board._gsd_trace_missing_reason(tmp_path, "WP-09", ticket) is None
 
 
 def test_canonical_rejects_gsd_lite():

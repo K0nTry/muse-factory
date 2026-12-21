@@ -97,6 +97,8 @@ def _iter_strings(value):
 
 def _gsd_skill_evidence(value):
     """(skill, path) when value is a GSD skill file path, else None."""
+    if not isinstance(value, str):
+        return None
     match = _GSD_SKILL_PATH_RE.search(value)
     if not match:
         return None
@@ -107,8 +109,9 @@ def _gsd_skill_evidence(value):
 
 
 def _skills_proof(args):
-    """WP-03: GSD load proof for one session — a completed tool part whose
-    input carries a GSD skill file path. Read-only db access, same as watch."""
+    """WP-03: GSD load proof for one session — a completed read-tool part
+    whose input path is a GSD skill file. Edit/write content and prose
+    mentions are not reads. Read-only db access, same as watch."""
     db = Path(args.db or DEFAULT_DB).expanduser()
     if not db.is_file():
         print(f"error: database not found: {db}", file=sys.stderr)
@@ -130,6 +133,8 @@ def _skills_proof(args):
             except ValueError:
                 continue
             if not isinstance(part, Mapping) or part.get("type") != "tool":
+                continue
+            if (part.get("name") or part.get("tool")) != "read":
                 continue
             state = part.get("state")
             if not isinstance(state, Mapping):

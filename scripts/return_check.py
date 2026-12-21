@@ -4,7 +4,9 @@ Phase 1 (A2/A4, B3-B5): the Gate block requires exactly one `exit=` and it must
 be 0; a Check reported PASS must not carry a non-zero exit; a Rules section that
 differs from the canonical template is rejected via ticket_lint.rules_errors;
 `gsd=lite` is rejected in a builder lane regardless of Rules; a degenerate
-Identity (base == head) is rejected on its face. At the CLI, a Return whose
+Identity (base == head) is rejected on its face. A canonical PASS Return must
+carry session evidence (`session=<id>`) beside `gsd=core:<name>` — the
+declaration alone is not proof. At the CLI, a Return whose
 Identity disagrees with the recorded `dispatched` event is rejected; with no
 event log the board `accept` flow enforces the full chain instead."""
 import argparse
@@ -74,9 +76,13 @@ def check(ticket_text, return_text, actual_files=None, base_dir=None):
     if re.search(r"\bgsd=lite\b", skills):
         # B5: gsd=lite is rejected in a builder lane regardless of Rules.
         reasons.append("GSD-lite forbidden: lane stop")
-    elif rules == canonical_rules() and status == "PASS" \
-            and not re.search(r"\bgsd=core:\S+", skills):
-        reasons.append("GSD load proof missing: lane stop")
+    elif rules == canonical_rules() and status == "PASS":
+        # WP-03: the gsd= declaration alone is not proof; a canonical PASS
+        # Return must also name the session whose GSD load was recorded.
+        if not re.search(r"\bgsd=core:\S+", skills):
+            reasons.append("GSD load proof missing: lane stop")
+        elif not re.search(r"\bsession=\S+", skills):
+            reasons.append("GSD session evidence missing: lane stop")
     identity = dict(IDENTITY_FIELD.findall(values["Identity"]))
     if identity.get("base") and identity.get("head") \
             and identity["base"] == identity["head"]:
