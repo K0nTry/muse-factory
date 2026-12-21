@@ -1,4 +1,6 @@
 """WP-07: five-minute tick, unattended proof mode, tick-aware stale rule."""
+import csv
+import hashlib
 import json
 import sqlite3
 import subprocess
@@ -15,6 +17,8 @@ import store
 from supervision_watch import main
 
 WATCH = ROOT / 'scripts' / 'supervision_watch.py'
+PROOF = ROOT / 'scripts' / 'proof_check.py'
+KIT_PROOF = ROOT / 'cold-owner-kit' / 'proof_check.py'
 
 
 def _iso(offset_sec=0):
@@ -202,3 +206,119 @@ def test_tick_rejects_combinations(tmp_path, capsys):
         main(['--tick', str(tmp_path), '--once'])
     with pytest.raises(SystemExit):
         main(['--tick', str(tmp_path), '--state-file', str(tmp_path / 's.json')])
+
+
+# --- Task 2: proof_check unattended mode ------------------------------------
+
+FAULT_HEADER = 'id,fault,detected,fixed'
+
+
+def _faults_csv(path, count=9, unresolved=0):
+    rows = []
+    for index in range(count):
+        detected = 'no' if index < unresolved else 'yes'
+        rows.append([str(index + 1), f'fault-{index + 1}', detected,
+                     'yes' if detected == 'yes' else 'no'])
+    with open(path, 'w', newline='', encoding='utf-8') as handle:
+        writer = csv.writer(handle)
+        writer.writerow(FAULT_HEADER.split(','))
+        writer.writerows(rows)
+
+
+def _unattended_job(tmp_path, events=(), faults=None):
+    job = tmp_path / 'job'
+    (job / 'evidence').mkdir(parents=True)
+    for ev in events:
+        store.append(job, ev)
+    if faults is not None:
+        _faults_csv(job / 'evidence' / 'faults.csv', count=faults)
+    return job
+
+
+def test_unattended_clean_pass(tmp_path):
+    job = _unattended_job(
+        tmp_path,
+        events=[{'type': 'dispatched', 'wp': 'WP-01', 'ts': _iso(-100)},
+                {'type': 'accepted', 'wp': 'WP-01', 'ts': _iso(-50)}],
+        faults=9)
+    proc = _run(PROOF, 'unattended', job)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.strip() == 'VERDICT PASS owner_messages=0 owner_clicks=0 faults=9/9'
+
+
+def test_unattended_owner_message_fail(tmp_path):
+    job = _unattended_job(tmp_path,
+                          events=[{'type': 'owner_message', 'ts': _iso(-80)}],
+                          faults=9)
+    proc = _run(PROOF, 'unattended', job)
+    assert proc.returncode == 1
+    assert ('VERDICT FAIL owner_messages=1 owner_clicks=0 faults=9/9'
+            in proc.stdout)
+
+
+def test_unattended_owner_click_fail(tmp_path):
+    job = _unattended_job(tmp_path,
+                          events=[{'type': 'owner_click', 'ts': _iso(-80)}],
+                          faults=9)
+    proc = _run(PROOF, 'unattended', job)
+    assert proc.returncode == 1
+    assert ('VERDICT FAIL owner_messages=0 owner_clicks=1 faults=9/9'
+            in proc.stdout)
+
+
+def test_unattended_unresolved_fault_fail(tmp_path):
+    job = _unattended_job(tmp_path,
+                          events=[{'type': 'dispatched', 'wp': 'WP-01', 'ts': _iso(-90)}],
+                          faults=9)
+    _faults_csv(job / 'evidence' / 'faults.csv', count=9, unresolved=1)
+    proc = _run(PROOF, 'unattended', job)
+    assert proc.returncode == 1
+    assert 'VERDICT FAIL' in proc.stdout and 'faults=8/9' in proc.stdout
+
+
+def test_unattended_missing_faults_incomplete(tmp_path):
+    job = _unattended_job(tmp_path,
+                          events=[{'type': 'dispatched', 'wp': 'WP-01', 'ts': _iso(-90)}])
+    proc = _run(PROOF, 'unattended', job)
+    assert proc.returncode == 1
+    assert proc.stdout.startswith('VERDICT INCOMPLETE')
+    assert 'VERDICT PASS' not in proc.stdout
+
+
+def test_unattended_short_faults_incomplete(tmp_path):
+    job = _unattended_job(tmp_path,
+                          events=[{'type': 'dispatched', 'wp': 'WP-01', 'ts': _iso(-90)}],
+                          faults=8)
+    proc = _run(PROOF, 'unattended', job)
+    assert proc.returncode == 1
+    assert proc.stdout.startswith('VERDICT INCOMPLETE')
+
+
+def test_unattended_missing_events_incomplete(tmp_path):
+    job = tmp_path / 'job'
+    (job / 'evidence').mkdir(parents=True)
+    _faults_csv(job / 'evidence' / 'faults.csv', count=9)
+    proc = _run(PROOF, 'unattended', job)
+    assert proc.returncode == 1
+    assert proc.stdout.startswith('VERDICT INCOMPLETE')
+
+
+def test_unattended_missing_jobdir_exit2(tmp_path):
+    proc = _run(PROOF, 'unattended', tmp_path / 'absent')
+    assert proc.returncode == 2
+    assert proc.stdout.strip() == f'VERDICT MISSING {tmp_path / "absent"}'
+
+
+def test_unattended_expect_override(tmp_path):
+    job = _unattended_job(tmp_path,
+                          events=[{'type': 'dispatched', 'wp': 'WP-01', 'ts': _iso(-90)}],
+                          faults=10)
+    proc = _run(PROOF, 'unattended', job, '--expect', 10)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.strip() == 'VERDICT PASS owner_messages=0 owner_clicks=0 faults=10/10'
+
+
+def test_cold_owner_kit_copy_identical():
+    first = hashlib.sha256(PROOF.read_bytes()).hexdigest()
+    second = hashlib.sha256(KIT_PROOF.read_bytes()).hexdigest()
+    assert first == second

@@ -2,10 +2,23 @@
 
 Completeness is structural (columns, non-empty fields, allowed values, row
 count). PASS/FAIL is the judgement printed after the structure is complete.
+
+WP-07 `unattended` mode judges a job directory (runs/real-proof-1 shape)
+instead of CSV paths: `proof_check.py unattended <jobdir> [--expect N]`.
+The run is unattended only when it shows zero owner involvement and every
+planted fault detected and fixed:
+- <jobdir>/events.jsonl: no `owner_message` / `owner_click` events;
+- <jobdir>/evidence/faults.csv: columns id,fault,detected,fixed; at least
+  UNATTENDED_FAULTS (default 9) rows, every row detected=yes and fixed=yes.
+Clean prints `VERDICT PASS owner_messages=0 owner_clicks=0 faults=9/9`
+exit 0; non-clean FAIL/INCOMPLETE exit 1; missing jobdir exit 2.
 """
 import csv
+import json
 import sys
 from pathlib import Path
+
+UNATTENDED_FAULTS = 9
 
 SCHEMAS = {
     'wakeup': {
@@ -40,9 +53,14 @@ SCHEMAS = {
         'columns': ('id', 'step', 'at', 'result', 'note'),
         'allowed': {},
     },
+    'unattended': {
+        'columns': ('id', 'fault', 'detected', 'fixed'),
+        'allowed': {'detected': {'yes', 'no'}, 'fixed': {'yes', 'no'}},
+    },
 }
 
-USAGE = 'usage: proof_check.py <kind> <csv> [more csvs...] [--expect N]'
+USAGE = ('usage: proof_check.py <kind> <csv> [more csvs...] [--expect N]\n'
+         '       proof_check.py unattended <jobdir> [--expect N]')
 
 
 class UsageError(Exception):
@@ -84,6 +102,8 @@ def parse_args(argv):
     kind, paths = positional[0], positional[1:]
     if kind not in SCHEMAS:
         raise UsageError(f'unknown kind {kind!r}; expected one of: {", ".join(SCHEMAS)}')
+    if kind == 'unattended' and len(paths) != 1:
+        raise UsageError('unattended takes exactly one job directory')
     return kind, paths, expect
 
 
@@ -150,6 +170,56 @@ def isolation_verdict(rows):
     return 1 if both_escaped else 0
 
 
+def unattended_verdict(jobdir, expect):
+    """WP-07: judge a job dir for an unattended run — zero owner messages,
+    zero owner clicks, every planted fault detected and fixed."""
+    job = Path(jobdir)
+    if not job.is_dir():
+        print(f'VERDICT MISSING {jobdir}')
+        return 2
+    events_path = job / 'events.jsonl'
+    if not events_path.is_file():
+        print('VERDICT INCOMPLETE events.jsonl missing')
+        return 1
+    owner_messages = owner_clicks = 0
+    try:
+        lines = events_path.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError as exc:
+        print(f'VERDICT INCOMPLETE events.jsonl unreadable: {exc}')
+        return 1
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            print('VERDICT INCOMPLETE events.jsonl bad JSON')
+            return 1
+        if not isinstance(ev, dict):
+            continue
+        if ev.get('type') == 'owner_message':
+            owner_messages += 1
+        elif ev.get('type') == 'owner_click':
+            owner_clicks += 1
+    faults_path = job / 'evidence' / 'faults.csv'
+    if not faults_path.is_file():
+        print(f'VERDICT INCOMPLETE {faults_path}')
+        return 1
+    try:
+        rows = read_rows(faults_path, SCHEMAS['unattended'],
+                         expect if expect is not None else UNATTENDED_FAULTS)
+    except Incomplete as exc:
+        print(f'VERDICT INCOMPLETE {exc}')
+        return 1
+    resolved = sum(1 for row in rows
+                   if row['detected'] == 'yes' and row['fixed'] == 'yes')
+    clean = owner_messages == 0 and owner_clicks == 0 and resolved == len(rows)
+    verdict = 'PASS' if clean else 'FAIL'
+    print(f'VERDICT {verdict} owner_messages={owner_messages} '
+          f'owner_clicks={owner_clicks} faults={resolved}/{len(rows)}')
+    return 0 if clean else 1
+
+
 def main(argv=None):
     try:
         kind, paths, expect = parse_args(sys.argv[1:] if argv is None else argv)
@@ -158,6 +228,8 @@ def main(argv=None):
         if str(exc) != USAGE:
             print(USAGE, file=sys.stderr)
         return 2
+    if kind == 'unattended':
+        return unattended_verdict(paths[0], expect)
     for path in paths:
         if not Path(path).is_file():
             print(f'VERDICT MISSING {path}')
