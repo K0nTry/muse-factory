@@ -162,6 +162,13 @@ def effective_attempt_count(events, wp):
                and not ev.get('usage_hit'))
 
 
+def effective_attempt_cap(events, wp, base):
+    """Policy cap plus one per recorded `attempt_exception` event for wp."""
+    return int(base) + sum(1 for ev in events
+                           if ev.get('type') == 'attempt_exception'
+                           and ev.get('wp') == wp)
+
+
 def usage_interruptions(events, wp):
     """Usage hits for wp since the last recorded Muse decision."""
     n = 0
@@ -330,10 +337,12 @@ def check(jobdir, wp, policy=None, guard_fn=None, door=False, cooling_fn=None,
         reasons.append('events log broken')
     if evs is not None:
         attempt_n = effective_attempt_count(evs, wp)
+        cap_n = effective_attempt_cap(evs, wp, policy['max_attempts'])
     else:
         attempt_n = 0
-    if attempt_n >= int(policy['max_attempts']):
-        reasons.append(f"attempt cap reached ({attempt_n}/{policy['max_attempts']})")
+        cap_n = int(policy['max_attempts'])
+    if attempt_n >= cap_n:
+        reasons.append(f"attempt cap reached ({attempt_n}/{cap_n})")
     if evs is not None:
         try:
             threshold = int(policy.get('usage_interruptions_before_muse', 3))

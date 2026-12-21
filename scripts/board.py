@@ -1339,6 +1339,35 @@ def cmd_restart(args):
     return 0
 
 
+def cmd_attempt_exception(args):
+    """Muse authorizes ONE extra attempt (attempt 3) for a wp, recorded in the log."""
+    job = Path(args.jobdir)
+    wp = args.wp
+    by = str(getattr(args, 'by', None) or 'muse').strip() or 'muse'
+    words = args.words
+    if not words or not str(words).strip():
+        print('error: --words required', file=sys.stderr)
+        return 2
+    with store.lock(job):
+        try:
+            events = store.read_events(job)
+        except ValueError as exc:
+            print(f'error: {exc}', file=sys.stderr)
+            return 2
+        if sum(1 for e in events if e.get('type') == 'dispatched'
+               and e.get('wp') == wp and not e.get('usage_hit')) < 2:
+            print(f'error: {wp} has fewer than 2 dispatched attempts', file=sys.stderr)
+            return 2
+        if any(e.get('type') == 'attempt_exception' and e.get('wp') == wp
+               for e in events):
+            print(f'error: attempt exception for {wp} already recorded', file=sys.stderr)
+            return 2
+        store.append(job, {'type': 'attempt_exception', 'wp': wp, 'by': by,
+                           'words': words, 'ts': now_iso()})
+    print(f'ATTEMPT-EXCEPTION {wp} by={by}')
+    return 0
+
+
 def cmd_approve(args):
     job = Path(args.jobdir)
     wp = args.wp
@@ -2059,8 +2088,10 @@ def _eligibility_reason(job, wp, by_wp, plan, tickets, reserved, *, check_branch
     state = ticket_state(wp, tickets, plan)
     if state != 'LINTED':
         return f'split-pending (Ticket {state})'
-    if row['attempt'] >= 2:
-        return f"attempt cap reached ({row['attempt']}/2)"
+    extra = sum(1 for e in _events(job) if e.get('type') == 'attempt_exception'
+                and e.get('wp') == wp)
+    if row['attempt'] >= 2 + extra:
+        return f"attempt cap reached ({row['attempt']}/{2 + extra})"
     t = tickets.get(wp)
     if t is None:
         return f'split-pending (Ticket {state})'
@@ -2661,6 +2692,12 @@ def main(argv=None):
     p.add_argument('jobdir')
     p.add_argument('wp')
     p.add_argument('--by', default='muse')
+    p = sub.add_parser('attempt-exception',
+                       help='Muse records one extra attempt (attempt 3) for a WP')
+    p.add_argument('jobdir')
+    p.add_argument('wp')
+    p.add_argument('--by', default='muse')
+    p.add_argument('--words', default=None)
     p = sub.add_parser('status')
     p.add_argument('jobdir')
     p = sub.add_parser('report',
@@ -2712,6 +2749,8 @@ def main(argv=None):
         return cmd_approve(args)
     if args.command == 'restart':
         return cmd_restart(args)
+    if args.command == 'attempt-exception':
+        return cmd_attempt_exception(args)
     if args.command == 'status':
         return cmd_status(args)
     if args.command == 'report':
