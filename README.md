@@ -27,7 +27,7 @@ Only for the hard calls. When a builder runs out of tries, the problem goes to M
 - **Muse**, the assistant you talk to.
 - **T3 Code**, the app where the agents work.
 - **Git and Python.** Git downloads Muse Factory, and Python runs its checks.
-- **Your own AI accounts.** You choose which AI model works at each station. None is included or required, and your accounts may have their own costs. The logos in the picture are only examples.
+- **Your own AI accounts.** You choose which AI model works at each station. None is included or required, and your accounts may have their own costs.
 
 Before you install, read [TRUST.md](TRUST.md). It says what Muse Factory reads, what it writes and what it never does. Use Muse Factory for your own projects, not for client work, money or personal data.
 
