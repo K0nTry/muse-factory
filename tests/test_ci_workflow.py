@@ -10,14 +10,6 @@ def _matrix_list(text, key):
     return [value.strip().strip("\"'") for value in match.group(1).split(",")]
 
 
-def _continue_on_error(expr, os_name, python):
-    inner = expr.removeprefix("${{").removesuffix("}}").strip()
-    inner = inner.replace("matrix.os", repr(os_name)).replace("matrix.python", repr(python))
-    inner = inner.replace("||", " or ").replace("&&", " and ")
-    inner = re.sub(r"!(?!=)", " not ", inner)
-    return eval(inner)
-
-
 def test_ci_workflow():
     text = CI_YML.read_text(encoding="utf-8")
     assert "push" in text
@@ -54,18 +46,6 @@ def test_ci_matrix_supported_combos():
     assert "python-version: ${{ matrix.python }}" in text
 
 
-def test_ci_continue_on_error_only_non_required():
+def test_ci_all_matrix_jobs_required():
     text = CI_YML.read_text(encoding="utf-8")
-    oses = _matrix_list(text, "os")
-    pythons = _matrix_list(text, "python")
-    excludes = _matrix_excludes(text)
-    match = re.search(r"^\s+continue-on-error:\s*(.+)$", text, re.MULTILINE)
-    assert match, "continue-on-error missing"
-    expr = match.group(1).strip()
-    assert expr.startswith("${{") and expr.endswith("}}")
-    for os_name in oses:
-        for python in pythons:
-            if (os_name, python) in excludes:
-                continue
-            required = (os_name, python) == ("windows-latest", "3.12.10")
-            assert _continue_on_error(expr, os_name, python) is (not required), (os_name, python)
+    assert "continue-on-error" not in text
