@@ -35,7 +35,7 @@ Before you install, read [TRUST.md](TRUST.md). It says what Muse Factory reads, 
 
 The easy way is to send this to Muse:
 
-> Install Muse Factory from https://github.com/K0nTry/muse-factory. Follow docs/install.md step by step. After each step, tell me in plain words what happened.
+> Install Muse Factory from https://github.com/K0nTry/muse-factory. Follow the Quick start steps in README.md. After each step, tell me in plain words what happened.
 
 To do it yourself:
 
@@ -51,7 +51,7 @@ To do it yourself:
 2. In T3 Code, open the `C:\src\muse-factory` folder as a project.
 3. Tell Muse your goal. Muse writes down your words and confirms the goal from them, using a command called `confirm-goal`. No work starts before that.
 
-More help: the [short guide](ONBOARD.md) in English, or the [full install guide](docs/install.md) in Greek.
+More help: the [short guide](ONBOARD.md).
 
 ## Status
 
