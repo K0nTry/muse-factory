@@ -223,9 +223,9 @@ def test_real_happy_path_confirm_to_close_check(tmp_path):
         f'bypasses B1/B2): {proc.returncode} {proc.stdout} {proc.stderr}')
     assert _rows(job)['WP-01'][1] == 'DONE', _out(proc)
     evidence = job / 'evidence'
+    saved = list(evidence.iterdir()) if evidence.is_dir() else 'missing'
     assert evidence.is_dir() and any(evidence.iterdir()), (
-        f'accept must save the gate output under evidence/: {list(evidence.iterdir())
-                                                            if evidence.is_dir() else "missing"}')
+        f'accept must save the gate output under evidence/: {saved}')
 
     # 8. Close check re-verifies and re-runs the Gate: exits 0.
     proc = _run(BOARD, 'reconcile', job, '--close-check', cwd=repo)
