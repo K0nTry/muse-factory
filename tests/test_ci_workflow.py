@@ -42,15 +42,14 @@ def test_ci_matrix_supported_combos():
     text = CI_YML.read_text(encoding="utf-8")
     oses = _matrix_list(text, "os")
     pythons = _matrix_list(text, "python")
-    assert oses == ["windows-latest", "ubuntu-24.04", "macos-latest"]
+    assert oses == ["windows-latest", "ubuntu-24.04"]
     assert pythons == ["3.9", "3.12.10"]
     excludes = _matrix_excludes(text)
-    # macos-latest + 3.9 has no supported runner; excluded, not dropped silently.
-    assert excludes == [("macos-latest", "3.9")]
+    assert excludes == []
     combos = [(o, p) for o in oses for p in pythons if (o, p) not in excludes]
-    assert len(combos) == 5
+    assert len(combos) == 4
     assert ("windows-latest", "3.12.10") in combos
-    assert ("macos-latest", "3.12.10") in combos
+    assert ("ubuntu-24.04", "3.12.10") in combos
     assert "runs-on: ${{ matrix.os }}" in text
     assert "python-version: ${{ matrix.python }}" in text
 

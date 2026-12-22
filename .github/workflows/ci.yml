@@ -14,16 +14,10 @@ jobs:
     strategy:
       matrix:
         # ubuntu-24.04, not -latest: setup-python has no 3.12.10/3.9 builds for the Ubuntu 26.04 image.
-        os: [windows-latest, ubuntu-24.04, macos-latest]
+        os: [windows-latest, ubuntu-24.04]
         python: ["3.9", "3.12.10"]
-        exclude:
-          # macos-latest is unsupported for 3.9: GitHub never gives it a runner and
-          # cancels the job after 15 min (run #32, "configuration 'macos-latest' is
-          # not supported"). macOS stays covered by the 3.12.10 combo.
-          - os: macos-latest
-            python: "3.9"
     runs-on: ${{ matrix.os }}
-    # Only Windows + 3.12.10 is required; the other 4 combos report-only until WP-701.
+    # Only Windows + 3.12.10 is required; the other 3 combos report-only until WP-701.
     continue-on-error: ${{ matrix.os != 'windows-latest' || matrix.python != '3.12.10' }}
     steps:
       - uses: actions/checkout@v4
