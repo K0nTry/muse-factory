@@ -98,6 +98,7 @@ def _retry_after_failure_reason(events, wp, model, ticket_hash):
     """Reason when this wp retries the same ticket+model after a failure event."""
     dispatched = None
     failures = []
+    cleared = False
     for ev in events:
         if ev.get('wp') != wp:
             continue
@@ -105,12 +106,16 @@ def _retry_after_failure_reason(events, wp, model, ticket_hash):
         if etype == 'dispatched':
             dispatched = ev
             failures = []
+            cleared = False
         elif etype == 'rejected' or (
                 etype == 'transition'
                 and (str(ev.get('status') or '').upper() in ('BLOCKED', 'STOPPED')
                      or ev.get('fcode'))):
             failures.append(ev)
-    if dispatched is None or not failures:
+            cleared = False
+        elif etype == 'muse_decision' and failures:
+            cleared = True
+    if dispatched is None or not failures or cleared:
         return None
     d_ts = dispatched.get('ts')
     after = [ev for ev in failures

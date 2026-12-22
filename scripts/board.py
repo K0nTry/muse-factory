@@ -822,7 +822,7 @@ def _tick_stale(job, now=None):
 def _supervision_lost_line(job, rows):
     # Lost only when RUNNING work outlives the 30m STATE heartbeat AND the
     # five-minute tick is also stale (WP-07): a live tick keeps observing,
-    # so waiting-on-Ember lanes are not lost while it runs.
+    # so waiting lanes are not lost while it runs.
     # One freshness rule with heartbeat.py: Updated stamp first, mtime fallback.
     if not any(r['status'] == 'RUNNING' for r in rows):
         return None
@@ -839,11 +839,11 @@ def _supervision_lost_line(job, rows):
             f'(STATE {stamp})')
 
 
-F_CODE_RE = re.compile(r'\bF(?:[0-9]|1[0-8])\b')
+F_CODE_RE = re.compile(r'\bF(?:[0-9]|1[0-9]|20)\b')
 
 
 def _fcode_from(text):
-    """First F0-F18 token in text, else F0 (unknown failure)."""
+    """First F0-F20 token in text, else F0 (unknown failure)."""
     m = F_CODE_RE.search(str(text or ''))
     return m.group(0) if m else 'F0'
 
@@ -853,8 +853,11 @@ def _write_failure_card(job, wp, title, detail):
     import failure_card
     rdir = Path(job) / 'rejected'
     rdir.mkdir(parents=True, exist_ok=True)
-    card = failure_card.render(title=title, failed=detail,
-                               now=now_iso(), help_text='see evidence/')
+    card = failure_card.render(
+        title=title, failed=detail,
+        now=('package is BLOCKED; only a recorded Muse decision '
+             '(retry with changed ticket / reroute / stop) unblocks it'),
+        help_text='see evidence/')
     (rdir / f'{wp}-failure-card.md').write_text(card, encoding='utf-8')
 
 
@@ -2636,8 +2639,10 @@ def _cooling_code(model):
 def cmd_dispatch(args, opener=None):
     """The door for every lane: worktree + T3 thread + fence + predispatch.
 
-    BLOCKs (exit 3) on cooling, a second qwen lane, a second builder on
-    the same provider, a non-Ember orchestrator, or a fence violation.
+    BLOCKs (exit 3) on cooling, more parallel paid lanes than the cost
+    lock allows (default 1), an uncommitted cost-policy change, a file
+    conflict with a running package, or a fence violation. No model name
+    is forced for any role.
     An ALLOW is logged in predispatch.log by predispatch itself. On ALLOW
     one `dispatched` event records repo/branch/base, model, the T3 thread
     id and the thread permissions, and the board row goes RUNNING.
