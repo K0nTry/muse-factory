@@ -767,6 +767,9 @@ def goal_gate_error(jobdir):
         current_locks = _locks_hash()
         if locks_hash != current_locks and not _lock_change_approved(job):
             return LOCK_CHANGE_ERROR
+    self_err = _self_confirm_error(job)
+    if self_err:
+        return self_err
     return None
 
 
@@ -990,6 +993,14 @@ def _wp_status_from_log(job, wp):
                 status = st
         elif t == 'accepted':
             status = 'DONE'
+        elif t in ('escalated', 'attempt_exception'):
+            status = 'BLOCKED'
+        elif t == 'muse_decision':
+            dec = _decision_word(e)
+            if dec.startswith('stop'):
+                status = 'STOPPED'
+            elif dec.startswith(('retry', 'reroute')):
+                status = 'TODO'
     return status
 
 
@@ -1024,6 +1035,89 @@ def _log_row_state(job, wp):
         'owner': _wp_owner_from_log(job, wp),
         'note': _wp_note_from_log(job, wp),
     }
+
+
+# --- escalation: second failure -> escalated + BLOCKED, Muse decision unblocks ---
+_BAD_CONFIRMER_RE = re.compile(r'orchestrator|builder|self[- ]confirm', re.I)
+
+
+def _bad_confirmer(value):
+    v = str(value or '').strip().lower()
+    return bool(v and _BAD_CONFIRMER_RE.search(v))
+
+
+def _is_failure_event(e):
+    t = e.get('type')
+    if t == 'rejected':
+        return True
+    return t == 'transition' and str(e.get('status', '')).upper() in ('BLOCKED', 'STOPPED')
+
+
+def _decision_word(e):
+    return str(e.get('decision', '') or '').strip().lower()
+
+
+def _open_escalation(job, wp):
+    """True while an `escalated` (or historic `attempt_exception`) event for wp
+    has no Muse decision recorded after it."""
+    open_esc = False
+    for e in _events(job):
+        if e.get('wp') != wp:
+            continue
+        t = e.get('type')
+        if t in ('escalated', 'attempt_exception'):
+            open_esc = True
+        elif t == 'muse_decision':
+            open_esc = False
+    return open_esc
+
+
+def _decisions_granted(job, wp):
+    return sum(1 for e in _events(job)
+               if e.get('type') == 'muse_decision' and e.get('wp') == wp
+               and _decision_word(e).startswith(('retry', 'reroute')))
+
+
+def _attempt_cap(job, wp):
+    """2 attempts, plus 2 fresh ones per recorded retry/reroute Muse decision."""
+    return 2 + 2 * _decisions_granted(job, wp)
+
+
+def _maybe_escalate(job, wp):
+    """Record one `escalated` event when failures since the last Muse
+    decision reach 2. Caller holds the store lock."""
+    if _open_escalation(job, wp):
+        return
+    failures = 0
+    for e in _events(job):
+        if e.get('wp') != wp:
+            continue
+        if e.get('type') == 'muse_decision':
+            failures = 0
+        elif _is_failure_event(e):
+            failures += 1
+    if failures >= 2:
+        store.append(job, {'type': 'escalated', 'wp': wp, 'by': 'board',
+                           'failures': failures, 'ts': now_iso()})
+
+
+def _self_confirm_error(jobdir):
+    """Reject a goal record claiming Muse confirmed it when the confirmer
+    identity is orchestrator/builder (STATE by/at record lines)."""
+    job = Path(jobdir)
+    state = job / 'STATE.md'
+    if state.is_file():
+        for line in state.read_text(encoding='utf-8', errors='replace').splitlines():
+            stripped = line.strip()
+            for key in ('Goal confirmed by', 'Goal confirmed at'):
+                if stripped.startswith(f'{key}:'):
+                    value = stripped[len(key) + 1:].strip()
+                    m = re.search(r'\bdeclared by\s+(\S+)', value)
+                    if _bad_confirmer(m.group(1) if m else value):
+                        return ('self-confirmation refused: goal confirmation '
+                                'claims Muse but confirmer is orchestrator/builder '
+                                '(only Muse confirms the goal)')
+    return None
 
 
 def _require_log_ok(job):
@@ -1340,6 +1434,8 @@ def cmd_accept(args):
     tamper = _refuse_tampered_log(job)
     if tamper:
         return tamper
+    if _refuse_goal(job):
+        return 2
     wp = args.wp
     rows = _rows_for_decision(job, board_path)
     row = next((r for r in rows if r['wp'] == wp), None)
@@ -1361,6 +1457,11 @@ def cmd_accept(args):
                                    'ts': now_iso()})
             except (OSError, TimeoutError) as exc:
                 print(f'warning: cannot record rejected event: {exc}',
+                      file=sys.stderr)
+            try:
+                _maybe_escalate(job, wp)
+            except (OSError, TimeoutError) as exc:
+                print(f'warning: cannot record escalated event: {exc}',
                       file=sys.stderr)
             try:
                 _write_failure_card(job, wp, f'{wp} rejected',
@@ -1424,6 +1525,10 @@ def cmd_confirm_goal(args):
     goal_digest = compute_goal_hash(job)
     plan_digest = compute_plan_hash(job)
     by = str(getattr(args, 'by', None) or 'muse').strip() or 'muse'
+    if _bad_confirmer(by):
+        print('GOAL GATE: self-confirmation refused: only Muse confirms the '
+              'goal (confirmer is orchestrator/builder)', file=sys.stderr)
+        return 2
     hash_line = (f'Goal confirmed hash: goal={goal_digest} plan={plan_digest} '
                  f'locks={current_locks}')
     at_line = f'Goal confirmed at: {now_iso()} declared by {by}'
@@ -1479,32 +1584,25 @@ def cmd_restart(args):
     return 0
 
 
-def cmd_attempt_exception(args):
-    """Muse authorizes ONE extra attempt (attempt 3) for a wp, recorded in the log."""
+def cmd_muse_decision(args):
+    """Record Muse's decision on an escalated package; this unblocks it."""
     job = Path(args.jobdir)
     wp = args.wp
-    by = str(getattr(args, 'by', None) or 'muse').strip() or 'muse'
-    words = args.words
-    if not words or not str(words).strip():
-        print('error: --words required', file=sys.stderr)
+    by = str(getattr(args, 'by', None) or 'muse').strip().lower() or 'muse'
+    if by != 'muse':
+        print('error: muse-decision must be recorded by muse', file=sys.stderr)
+        return 2
+    decision = str(args.decision or '').strip().lower()
+    if decision not in ('retry', 'reroute', 'stop'):
+        print('error: --decision must be retry, reroute or stop', file=sys.stderr)
         return 2
     with store.lock(job):
-        try:
-            events = store.read_events(job)
-        except ValueError as exc:
-            print(f'error: {exc}', file=sys.stderr)
+        if not _open_escalation(job, wp):
+            print(f'error: {wp} has no open escalation', file=sys.stderr)
             return 2
-        if sum(1 for e in events if e.get('type') == 'dispatched'
-               and e.get('wp') == wp and not e.get('usage_hit')) < 2:
-            print(f'error: {wp} has fewer than 2 dispatched attempts', file=sys.stderr)
-            return 2
-        if any(e.get('type') == 'attempt_exception' and e.get('wp') == wp
-               for e in events):
-            print(f'error: attempt exception for {wp} already recorded', file=sys.stderr)
-            return 2
-        store.append(job, {'type': 'attempt_exception', 'wp': wp, 'by': by,
-                           'words': words, 'ts': now_iso()})
-    print(f'ATTEMPT-EXCEPTION {wp} by={by}')
+        store.append(job, {'type': 'muse_decision', 'wp': wp, 'by': 'muse',
+                           'decision': decision, 'ts': now_iso()})
+    print(f'MUSE DECISION {wp} {decision} by=muse')
     return 0
 
 
@@ -1520,6 +1618,11 @@ def cmd_approve(args):
     if not words or not str(words).strip():
         print('error: --words required', file=sys.stderr)
         return 2
+    by = str(getattr(args, 'by', None) or 'muse').strip() or 'muse'
+    if _bad_confirmer(by):
+        print('error: self-confirmation refused: approval confirmer is '
+              'orchestrator/builder', file=sys.stderr)
+        return 2
     ticket_path = job / 'tickets' / f'{wp}.md'
     if not ticket_path.is_file():
         print(f'error: ticket missing: {ticket_path}', file=sys.stderr)
@@ -1528,6 +1631,7 @@ def cmd_approve(args):
     ev = {
         'type': 'approve',
         'wp': wp,
+        'by': by,
         'model': model,
         'scope': scope if scope is not None else wp,
         'words': words,
@@ -2144,6 +2248,14 @@ def _reconcile_locked(args, job, board_path):
             cannot_close = True
             for r in not_done:
                 flags.append(f"FLAG {r['wp']}: not DONE ({r['status']})")
+        self_err = _self_confirm_error(job)
+        if self_err:
+            cannot_close = True
+            flags.append(f'FLAG goal confirmation: {self_err}')
+        for wp in sorted({e.get('wp') for e in _events(job) if e.get('wp')}):
+            if _open_escalation(job, wp):
+                cannot_close = True
+                flags.append(f'FLAG {wp}: escalated without a Muse decision')
         # The log is not trusted (bypass B9): every DONE row is re-proven at
         # its accepted refs — refs, ticket hash, scope, Return — and every
         # Gate re-runs at the final head. A forged accepted event without
@@ -2240,10 +2352,11 @@ def _eligibility_reason(job, wp, by_wp, plan, tickets, reserved, *, check_branch
     state = ticket_state(wp, tickets, plan)
     if state != 'LINTED':
         return f'split-pending (Ticket {state})'
-    extra = sum(1 for e in _events(job) if e.get('type') == 'attempt_exception'
-                and e.get('wp') == wp)
-    if row['attempt'] >= 2 + extra:
-        return f"attempt cap reached ({row['attempt']}/{2 + extra})"
+    if _open_escalation(job, wp):
+        return 'escalated: Muse decision required'
+    granted = _decisions_granted(job, wp)
+    if row['attempt'] >= 2 + 2 * granted:
+        return f"attempt cap reached ({row['attempt']}/{2 + 2 * granted})"
     t = tickets.get(wp)
     if t is None:
         return f'split-pending (Ticket {state})'
@@ -2693,6 +2806,11 @@ def cmd_transition(args):
         print(f'error: invalid transition {current}->{target} for {args.wp}',
               file=sys.stderr)
         return 1
+    if (current == 'BLOCKED' and target in ('TODO', 'STOPPED')
+            and _open_escalation(job, args.wp)):
+        print(f'error: {args.wp} is escalated; only a recorded Muse decision '
+              f'(muse-decision retry|reroute|stop) unblocks it', file=sys.stderr)
+        return 1
     if target == 'RUNNING' and _refuse_goal(job):
         return 2
     if target == 'RUNNING' and current != 'RUNNING':
@@ -2706,24 +2824,13 @@ def cmd_transition(args):
             print(f'error: {reason}', file=sys.stderr)
             return 1
         dc = _dispatch_count(job, args.wp)
-        extra = sum(1 for e in _events(job) if e.get('type') == 'attempt_exception'
-                    and e.get('wp') == args.wp)
-        if dc >= 2 + extra:
-            note = str(args.note or '')
-            is_f9_f15 = bool(re.search(r'\b(F9|F15)\b', note))
-            ticket_path = job / 'tickets' / f'{args.wp}.md'
-            cur_hash = (hashlib.sha256(ticket_path.read_bytes()).hexdigest()
-                        if ticket_path.is_file() else '')
-            last_disp = _last_event(job, 'dispatched', args.wp)
-            last_hash = (last_disp or {}).get('ticket', '')
-            changed = bool(cur_hash and last_hash and cur_hash != last_hash)
-            has_reissue = any(e.get('type') == 'reissue' and e.get('wp') == args.wp
-                              for e in _events(job))
-            if not (is_f9_f15 and changed and note.strip() and not has_reissue):
-                print(f'error: dispatch cap reached for {args.wp} ({dc}/{2 + extra}); '
-                      f'third dispatch refused (reissue requires F9/F15 reason, '
-                      f'changed ticket, and is allowed once)', file=sys.stderr)
-                return 1
+        cap = _attempt_cap(job, args.wp)
+        if dc >= cap:
+            print(f'error: dispatch cap reached for {args.wp} ({dc}/{cap}); '
+                  f'escalated: record a Muse decision '
+                  f'(muse-decision retry|reroute|stop) to continue',
+                  file=sys.stderr)
+            return 1
         if _predispatch_block(job, args.wp):
             return 3
     with store.lock(job):
@@ -2761,8 +2868,6 @@ def cmd_transition(args):
                 model = (ticket_fields(ticket_path.read_text(
                     encoding='utf-8', errors='replace')).get('Model') or '')
             dc = _dispatch_count(job, args.wp)
-            extra = sum(1 for e in _events(job) if e.get('type') == 'attempt_exception'
-                        and e.get('wp') == args.wp)
             ev = {
                 'type': 'dispatched', 'wp': args.wp,
                 'repo': toplevel or '', 'branch': branch or '',
@@ -2776,10 +2881,6 @@ def cmd_transition(args):
                     ticket_path.read_text(encoding='utf-8', errors='replace'))[0] == 'records':
                 ev['records_before'] = _records_before(ticket_path, toplevel)
             store.append(job, ev)
-            if dc >= 2 + extra:
-                store.append(job, {'type': 'reissue', 'wp': args.wp,
-                                   'reason': sanitize_cell(args.note or ''),
-                                   'ticket': cur_hash, 'ts': now_iso()})
         else:
             blocked = target in ('BLOCKED', 'STOPPED')
             ev = {'type': 'transition', 'wp': args.wp, 'status': target,
@@ -2789,6 +2890,11 @@ def cmd_transition(args):
                 ev['fcode'] = _fcode_from(args.note)
             store.append(job, ev)
             if blocked:
+                try:
+                    _maybe_escalate(job, args.wp)
+                except (OSError, TimeoutError) as exc:
+                    print(f'warning: cannot record escalated event: {exc}',
+                          file=sys.stderr)
                 try:
                     _write_failure_card(
                         job, args.wp, f'{args.wp} {target}',
@@ -2847,17 +2953,18 @@ def main(argv=None):
     p.add_argument('--model', required=True)
     p.add_argument('--scope', default=None)
     p.add_argument('--words', required=True)
+    p.add_argument('--by', default='muse')
     p = sub.add_parser('restart',
                        help='WP-08: record one Muse restart for a stuck lane')
     p.add_argument('jobdir')
     p.add_argument('wp')
     p.add_argument('--by', default='muse')
-    p = sub.add_parser('attempt-exception',
-                       help='Muse records one extra attempt (attempt 3) for a WP')
+    p = sub.add_parser('muse-decision',
+                       help='record Muse decision on an escalated package (retry|reroute|stop)')
     p.add_argument('jobdir')
     p.add_argument('wp')
+    p.add_argument('--decision', required=True, choices=('retry', 'reroute', 'stop'))
     p.add_argument('--by', default='muse')
-    p.add_argument('--words', default=None)
     p = sub.add_parser('status')
     p.add_argument('jobdir')
     p = sub.add_parser('report',
@@ -2909,8 +3016,8 @@ def main(argv=None):
         return cmd_approve(args)
     if args.command == 'restart':
         return cmd_restart(args)
-    if args.command == 'attempt-exception':
-        return cmd_attempt_exception(args)
+    if args.command == 'muse-decision':
+        return cmd_muse_decision(args)
     if args.command == 'status':
         return cmd_status(args)
     if args.command == 'report':
