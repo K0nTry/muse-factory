@@ -1,8 +1,13 @@
 # Read by scripts/predispatch.py; board transition to RUNNING refuses on BLOCK.
-single_lane_models: [qwen]
+# No model is locked or forced: stations are roles and the owner chooses the
+# model for each station. Empty lists below mean no restriction.
+# free_models only classifies an already-chosen model as free (never paid);
+# it does not pick or force any model.
+single_lane_models: []
 forbidden_builder_harnesses: [pi]
 free_models: [nvidia/qwen/qwen4-35b-a3b, opencode/muse-ember-1.1-free, opencode/qwen3-coder-free, openrouter/qwen/qwen3-coder:free, nvidia/stepfun-ai/step-5-preview, opencode/iceman-free]
-orchestrator_models: [nvidia/qwen/qwen4-35b-a3b]
+orchestrator_models: []
+# Default when the job/ticket sets no cost_lock (see templates/PLAN.md).
 max_concurrent_paid: 1
 max_attempts: 2
 max_builders_per_provider: 1
