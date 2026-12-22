@@ -1,0 +1,174 @@
+checker-drill
+date_utc: 2026-12-22T13:59:34Z
+git_head: 99f4a29fe2d930956897c65553ffb00514108475
+python_version: Python 3.12.10
+platform: Windows-10-10.0.19045-SP0
+scrub_rule: absolute repo/scratch/interpreter paths replaced with <repo>/<scratch>/<python> in commands and outputs
+expected_sequence: confirm-goal(0)->init(0)->reconcile+lint+predispatch(0)->git-base-commit+RUNNING(0)+BLOCKED F1(0)+TODO(0,esc=0)->edit-model+RUNNING(0)+BLOCKED F2(0,esc=1)->close-check(!=0,contains escalat)->TODO(!=0,muse decision)->muse-decision retry(0,row TODO)->RUNNING(0)+commit VALUE2+gate red-green(0)+return_check ACCEPT(0)+board accept(0,row DONE)->close-check(0)
+
+STEP 1 Setup temp job fixtures
+CMD (python) create <job>/PLAN.md, GOAL-REQUEST.md, INTENT.md, evidence/gsd-load-WP-01.txt
+job_dir=<job>
+files=['evidence/gsd-load-WP-01.txt', 'GOAL-REQUEST.md', 'INTENT.md', 'PLAN.md']
+exit=0
+
+STEP 2 board confirm-goal
+CMD <python> scripts/board.py confirm-goal <job>
+GOAL CONFIRMED goal=a08a3a7dd048 plan=a4b91f813a9d
+exit=0
+
+STEP 3 board init --plan
+CMD <python> scripts/board.py init --plan <job>/PLAN.md <job>
+
+exit=0
+
+STEP 4a board reconcile (after ticket)
+CMD <python> scripts/board.py reconcile <job>
+OK
+exit=0
+
+STEP 4a-board-row
+wp=WP-01 status=TODO ticket=LINTED (expected status=TODO ticket=LINTED)
+board_row=| WP-01 | TODO | 1 | - | - | - | 0 | 2026-12-22T13:59:34Z | - | LINTED |
+
+STEP 4b ticket_lint.py
+CMD <python> scripts/ticket_lint.py <job>/PLAN.md <job>/tickets
+PASS
+exit=0
+
+STEP 4c predispatch.py
+CMD <python> scripts/predispatch.py <job> WP-01
+ALLOW WP-01
+exit=0
+
+STEP 5 Setup temp git repo
+CMD git init; write impl.py VALUE=1; git add -A; git commit -m base; git checkout -b work/wp-01 (cwd=<scratch>/repo)
+base=670fd1cc47c65336817366e53b4d01c117eb4313
+branch=work/wp-01
+exit=0
+
+STEP 6a transition RUNNING
+CMD <python> scripts/board.py transition <job> WP-01 RUNNING --owner builder-1 (cwd=<scratch>/repo)
+| WP-01 | RUNNING | 1 | - | - | builder-1 | 1 | 2026-12-22T13:59:35Z | - | LINTED |
+exit=0
+
+STEP 6b transition BLOCKED F1
+CMD <python> scripts/board.py transition <job> WP-01 BLOCKED --note "F1 first failure" (cwd=<scratch>/repo)
+| WP-01 | BLOCKED | 1 | - | - | builder-1 | 1 | 2026-12-22T13:59:36Z | F1 first failure | LINTED |
+exit=0
+
+STEP 6c transition TODO (after F1)
+CMD <python> scripts/board.py transition <job> WP-01 TODO (cwd=<scratch>/repo)
+| WP-01 | TODO | 1 | - | - | builder-1 | 1 | 2026-12-22T13:59:36Z | F1 first failure | LINTED |
+exit=0
+
+STEP 6d board-row-and-escalated-count
+board_row=| WP-01 | TODO | 1 | - | - | builder-1 | 1 | 2026-12-22T13:59:36Z | F1 first failure | LINTED |
+board_status=TODO
+escalated_event_count=0 (expected 0)
+
+STEP 7a edit ticket model line
+CMD (edit) <job>/tickets/WP-01.md Model: opencode/muse-ember-1.1-free -> opencode/iceman-free
+exit=0
+
+STEP 7b transition RUNNING (attempt 2, new model)
+CMD <python> scripts/board.py transition <job> WP-01 RUNNING --owner builder-2 (cwd=<scratch>/repo)
+| WP-01 | RUNNING | 1 | - | - | builder-2 | 2 | 2026-12-22T13:59:36Z | F1 first failure | LINTED |
+exit=0
+
+STEP 7c transition BLOCKED F2 (second failure)
+CMD <python> scripts/board.py transition <job> WP-01 BLOCKED --note "F2 second failure" (cwd=<scratch>/repo)
+| WP-01 | BLOCKED | 1 | - | - | builder-2 | 2 | 2026-12-22T13:59:36Z | F2 second failure | LINTED |
+exit=0
+
+STEP 7d board-row-and-escalated-count
+board_row=| WP-01 | BLOCKED | 1 | - | - | builder-2 | 2 | 2026-12-22T13:59:36Z | F2 second failure | LINTED |
+board_status=BLOCKED (expected BLOCKED)
+escalated_event_count=1 (expected 1)
+
+STEP 8 board reconcile --close-check (expect !=0 contains escalat)
+CMD <python> scripts/board.py reconcile <job> --close-check (cwd=<scratch>/repo)
+FLAG WP-01: not DONE (BLOCKED)
+FLAG WP-01: escalated without a Muse decision
+exit=1
+
+STEP 8 expectation
+expected_exit_nonzero=true actual_exit=1 contains_escalat=True pass=True
+
+STEP 9 board transition TODO (expect !=0 mentions muse decision)
+CMD <python> scripts/board.py transition <job> WP-01 TODO (cwd=<scratch>/repo)
+error: WP-01 is escalated; only a recorded Muse decision (muse-decision retry|reroute|stop) unblocks it
+exit=1
+
+STEP 9 expectation
+expected_exit_nonzero=true actual_exit=1 mentions_muse_decision=True
+
+STEP 10 board muse-decision retry
+CMD <python> scripts/board.py muse-decision <job> WP-01 --decision retry
+MUSE DECISION WP-01 retry by=muse
+exit=0
+
+STEP 10b reconcile-after-muse-decision
+CMD <python> scripts/board.py reconcile <job>
+OK
+exit=0
+board_row=| WP-01 | TODO | 1 | - | - | builder-2 | 2 | 2026-12-22T13:59:36Z | F2 second failure | LINTED |
+board_status=TODO (expected TODO)
+
+STEP 11a transition RUNNING (after muse decision)
+CMD <python> scripts/board.py transition <job> WP-01 RUNNING --owner builder-3 (cwd=<scratch>/repo)
+| WP-01 | RUNNING | 1 | - | - | builder-3 | 3 | 2026-12-22T13:59:37Z | F2 second failure | LINTED |
+exit=0
+
+STEP 11b set impl.py VALUE=2 and commit
+CMD (edit) <scratch>/repo/impl.py VALUE=2; git add -A; git commit -m 'set VALUE to 2' (cwd=<scratch>/repo)
+head=ca38b74ff94d9bb7174b2b6ffc3c2a8c3d2904d3
+exit=0
+
+STEP 12 gate.py --red-green
+CMD <python> scripts/gate.py --red-green <base> <head> -- "<python>" -c "import impl, sys; sys.exit(0 if impl.VALUE == 2 else 1)" (cwd=<scratch>/repo)
+base exit=1
+head exit=0
+RED-GREEN: OK
+exit=0
+
+STEP 13a read board attempt for Return
+CMD (read) <job>/BOARD.md row WP-01 attempt field
+board_row=| WP-01 | RUNNING | 1 | - | - | builder-3 | 3 | 2026-12-22T13:59:37Z | F2 second failure | LINTED |
+attempt_field=3
+exit=0
+
+STEP 14 return_check.py
+CMD <python> scripts/return_check.py <job>/tickets/WP-01.md <job>/returns/WP-01.md --repo <scratch>/repo
+ACCEPT
+exit=0
+
+STEP 15 board accept
+CMD <python> scripts/board.py accept <job> WP-01 (cwd=<scratch>/repo)
+ACCEPT
+| WP-01 | DONE | 1 | - | - | builder-3 | 3 | 2026-12-22T13:59:39Z | F2 second failure | LINTED |
+exit=0
+
+STEP 15b board-row-after-accept
+board_row=| WP-01 | DONE | 1 | - | - | builder-3 | 3 | 2026-12-22T13:59:39Z | F2 second failure | LINTED |
+board_status=DONE (expected DONE)
+
+STEP 16 board reconcile --close-check (expect 0)
+CMD <python> scripts/board.py reconcile <job> --close-check (cwd=<scratch>/repo)
+OK
+exit=0
+
+DRILL RESULT: PASS
+
+STEP TESTS targeted pytest
+CMD <python> -m pytest -q tests/test_board_escalation.py tests/test_real_path.py tests/test_close_leftovers.py (cwd=<repo>)
+...........................                                              [100%]
+27 passed in 49.78s
+exit=0
+TESTS RESULT: PASS
+
+STEP SECRET-SCAN
+CMD <python> scripts/secret_scan.py docs/evidence-checker-2026-12-22.txt
+OK: scanned 1 files, no secrets found
+exit=0
+CHECKER RESULT: PASS
