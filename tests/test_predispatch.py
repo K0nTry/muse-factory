@@ -128,7 +128,10 @@ def test_unfilled_intent_blocks(tmp_path, headings_only):
     (tmp_path / 'INTENT.md').write_text(text, encoding='utf-8')
     decision, reasons, _ = predispatch.check(tmp_path, 'WP-001')
     assert decision == 'BLOCK'
-    assert reasons == [f'INTENT.md empty section: {name}' for name in INTENT_SECTIONS]
+    # Factory delivery bar is pre-filled in the template Bar section.
+    expected = [name for name in INTENT_SECTIONS
+                if headings_only or name != 'Bar']
+    assert reasons == [f'INTENT.md empty section: {name}' for name in expected]
 
 
 def test_board_transition_requires_intent(tmp_path):

@@ -20,7 +20,9 @@ cover. No R-lines here when the owner gave no numbered requests.>
 
 ## Bar
 
-<State the minimum acceptable result.>
+Delivery bar: a project counts as delivered only when every claim about it is proven mechanically (gate/test/log output committed or linked), a cold external audit finds no claim-vs-reality gap, and anything unproven is written honestly as a caveat. Supervisor attestation is not proof. Partial is stated as a fraction, never as the whole.
+
+<State any job-specific minimum acceptable result beyond the factory delivery bar.>
 
 ## Must not change
 

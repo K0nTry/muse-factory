@@ -182,6 +182,8 @@ Done when the checklist is complete and the close check passes.
 
 ## Delivery
 
+Delivery bar: a project counts as delivered only when every claim about it is proven mechanically (gate/test/log output committed or linked), a cold external audit finds no claim-vs-reality gap, and anything unproven is written honestly as a caveat. Supervisor attestation is not proof. Partial is stated as a fraction, never as the whole.
+
 1. On the work head: whole suite, setup, clean-install repeat, return_check
    ACCEPT on every final Return, STATE VERIFIED complete.
 2. Privacy scan of tracked files: no user names, home paths, emails, keys,
