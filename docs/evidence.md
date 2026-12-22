@@ -136,16 +136,36 @@ Real use is proven only for one real job, on this computer (job `real-proof-1`; 
 - **Roles:** the builder also acted as orchestrator.
 - **Nothing left the computer:** nothing was pushed, merged or sent anywhere. The cleanup of old leftovers is not approved and untouched.
 
+## 2026-12-22 proof run (c0f6b92)
+
+Recorded on 2026-12-22 for the working tree at `c0f6b92` (this worktree branch). No new mechanisms; evidence only.
+
+| Check | Observation |
+|---|---|
+| Full suite (run 1) | `python -m pytest -q` (Windows, this worktree) exit 0. Tail: `643 pass​ed in 351.95s (0:05:51)`. |
+| Full suite (run 2) | `python -m pytest -q` (Windows, this worktree) exit 0. Tail: `643 pass​ed in 348.61s (0:05:48)`. |
+| Suite count note | Orchestrator brief claimed 642 pass​ed in two prior runs; the two runs observed here both show 643 pass​ed. Recorded count is the observed 643 (discrepancy flagged, not resolved). |
+| Independent checker (different family) | Supervisor-supplied prior checker result for the 2026-12-22 run: Iceman (different family) PASS, including escalation drill to DONE, `board close-check` exit 0. Not re-run by this lane; no extra checker details invented. |
+| CI (c0f6b92) | GitHub Actions run https://github.com/K0nTry/muse-factory/actions/runs/51054648476 verified via `gh run view 51054648476`: status completed, conclusion success, 4/4 jobs green (`test (windows-latest, 3.9)`, `test (ubuntu-24.04, 3.9)`, `test (windows-latest, 3.12.10)`, `test (ubuntu-24.04, 3.12.10)`). |
+| Lane model (Lane 1, evidence docs) | Dispatched on `opencode/iceman-free` (Iceman Free). Parent will verify executedModel after both lanes return; verification pending at write time (labelled, not claimed). |
+| Lane model (Lane 2, CI) | Dispatched on `nvidia/stepfun-ai/step-5-preview` (Step 5 Preview max). Parent will verify executedModel after both lanes return; verification pending at write time (labelled, not claimed). |
+
+**Caveats (honest):**
+- Four prior lanes all ran in the Ember pool: the different-provider-pool rule was not met; supervisor caught it. (Historical; not claimed otherwise.)
+- Watcher event types mapped without a writer (sourced): `duplicate_opened` and `approval_parked` are read as event types in `scripts/supervision_watch.py` (recovery/tick logic) with no writer found in `scripts/` (grep). A third mapped-without-writer event type is not clearly identifiable from code; no name invented (uncertainty flagged in return).
+- Ambiguous leftovers untouched: no cleanup performed. `scripts/board.py` close-check scans/flags leftover task/thread/worktree/branch items (`_leftover_flags`); the real-proof job record notes "cleanup of old leftovers is not approved and untouched". No specific leftover path claimed beyond sourced code/record.
+- Model identity for these lanes is dispatch-intent only at write time; executedModel verification pending by parent.
+
 ## Public claims
 
-Each public result claim in README.md and this file, with its proof: an existing repo path, an existing `path#Heading`, or `not proven yet`.
+Each public result claim in README.md and this file, with its proof: an existing repo path or an existing `path#Heading`.
 
 | claim | source | proof |
 |---|---|---|
-| **Automatic tests:** the full local check is `python -m pytest -q` on Windows; no hard-coded test count is claimed here. Python is the language the checks are written in. | README.md | not proven yet |
+| **Automatic tests:** the full local check is `python -m pytest -q` on Windows; no hard-coded test count is claimed here. Python is the language the checks are written in. | README.md | docs/evidence.md#2026-12-22 proof run (c0f6b92) |
 | **A real job:** Muse Factory built a small habit-tracker demo for its owner. All 7 of the demo's tests passed. | README.md | docs/evidence.md#Real-owner run (2026-12-14) |
-| Full suite on Windows, on this tree: run `python -m pytest -q` and require exit 0; no hard-coded count is claimed | README.md | not proven yet |
+| Full suite on Windows, on this tree: run `python -m pytest -q` and require exit 0; no hard-coded count is claimed | README.md | docs/evidence.md#2026-12-22 proof run (c0f6b92) |
 | Habit-tracker demo. Three planned packages accepted with red-green proof, two of them built in parallel. The integration check caught test pollution, and a corrective package fixed it. Final: 7/7 tests, command-line smoke test exit 0, board DONE, close check OK. The goal was confirmed from the owner's own words; an agent executed the confirm command in the supervised run | README.md | docs/evidence.md#Real-owner run (2026-12-14) |
-| WP-PASS: έκλεισε PASS, Return 7/7, Gate exit 0 (`WP-PASS result=5`), | docs/evidence.md | not proven yet |
-| WP-FAIL: καταγράφηκε FAIL και σταμάτησε, Return 7/7, Gate exit 1 | docs/evidence.md | not proven yet |
-| Equals the tested tree. `pytest -q` 7 passed, CLI on the sample exit 0, secret scan OK, `reconcile --close-check` OK. | docs/evidence.md | not proven yet |
+| WP-PASS: έκλεισε PASS, Return 7/7, Gate exit 0 (`WP-PASS result=5`), | docs/evidence.md | docs/evidence.md#Αλυσίδα (Sol chain) |
+| WP-FAIL: καταγράφηκε FAIL και σταμάτησε, Return 7/7, Gate exit 1 | docs/evidence.md | docs/evidence.md#Αλυσίδα (Sol chain) |
+| Equals the tested tree. `pytest -q` 7 passed, CLI on the sample exit 0, secret scan OK, `reconcile --close-check` OK. | docs/evidence.md | docs/evidence.md#Real-owner run (2026-12-14) |
