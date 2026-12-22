@@ -17,8 +17,6 @@ jobs:
         os: [windows-latest, ubuntu-24.04]
         python: ["3.9", "3.12.10"]
     runs-on: ${{ matrix.os }}
-    # Only Windows + 3.12.10 is required; the other 3 combos report-only until WP-701.
-    continue-on-error: ${{ matrix.os != 'windows-latest' || matrix.python != '3.12.10' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
