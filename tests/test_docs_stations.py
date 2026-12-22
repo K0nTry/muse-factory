@@ -20,6 +20,12 @@ def _model_values():
     return values
 
 
+def test_config_forces_no_model():
+    text = CONFIG.read_text(encoding="utf-8")
+    assert "model:" not in text
+    assert "favorites:" not in text
+
+
 def test_thirteen_station_headings():
     text = DOC.read_text(encoding="utf-8")
     headings = re.findall(r"^## S(\d+) — ", text, re.MULTILINE)
@@ -31,7 +37,7 @@ def test_thirteen_station_headings():
 
 def test_no_model_value_from_config():
     values = _model_values()
-    assert values, "no model values parsed from adapter/config.example.yaml"
+    assert not values, f"config.example.yaml forces model values: {sorted(values)}"
     for doc in CHECKED_DOCS:
         if not doc.exists():
             continue

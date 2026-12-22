@@ -561,7 +561,7 @@ def _watch_db(args):
 
 TICK_QUIET_SEC = 300
 TICK_LONG_COMMAND_SEC = 900  # declared long command: the 15-min bound
-RECOVERY_BOUND_SEC = 24 * 60 * 60  # 24 minutes, ticket WP-08
+RECOVERY_BOUND_SEC = 24 * 60  # 24 minutes, ticket WP-08
 APPROVAL_PARK_BOUND_SEC = 60  # approval-parked lane: interrupt within 60 s
 APPROVAL_PARK_RUNTIME = 'auto-accept-edits'  # a runtime that cannot ask
 _KNOWN_PROVIDER_MODELS = {

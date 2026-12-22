@@ -25,7 +25,7 @@ Act only from that section.
 - A package closes only with evidence: a Gate that fails before the work and
   passes after it, real command output, and a Return. A claim is not evidence.
 - Hard limits are set before work: at most 2 attempts per package (1 try + 1
-  retry), one correction before any redesign, a timeout per package; attempts exhausted go to Muse first (fix or re-route), owner only on a very hard gate.
+  retry), one correction before any redesign, a timeout per package; a second failure escalates to BLOCKED and only a recorded Muse decision unblocks it, owner only for cost outside the cost lock, irreversible deletion, publishing, or a goal change. No model name is forced for any role.
 - One commit per task, only inside the ticket's may-touch list.
 - A failure not in `docs/failure-map.md`: stop to Muse; no improvised fix
 - The ticket is the source of truth; BOARD.md is a computed map. The orchestrator is the sole writer after init; builders never edit BOARD.md.
@@ -53,7 +53,8 @@ creates every TODO row at once and tickets dispatch as they lint (see
 - `python scripts/return_check.py` with ticket and Return, plus `--repo .`:
   accept or reject the Return.
 - `python scripts/heartbeat.py` with STATE path and minutes: FRESH, STALE, MISSING.
-- `python scripts/board.py` (init/reconcile/plan/transition/confirm-goal/status): the job task board; Muse alone runs confirm-goal, never the owner or a builder.
+- `python scripts/board.py` (init/reconcile/plan/transition/confirm-goal/status): the job task board; Muse alone runs confirm-goal, never the owner or a builder; a self-confirmation is rejected.
+- `python scripts/usage_picture.py [--json]`: used/remaining/reset/as_of/age and FRESH/STALE from the local T3 caches; a missing source prints UNKNOWN, numbers are never invented.
 
 This repo's product work: `docs/factory-v1/ROADMAP.md`.
 

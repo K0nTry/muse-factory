@@ -541,3 +541,20 @@ def test_skills_empty_session_is_arg_error():
     with pytest.raises(SystemExit) as excinfo:
         main(['--skills', ''])
     assert excinfo.value.code == 2
+
+
+def test_recovery_bound_is_24_minutes_not_24_hours():
+    assert supervision_watch.RECOVERY_BOUND_SEC == 24 * 60
+    events = [
+        {'type': 'dispatched', 'wp': 'WP-01', 'ts': '2026-01-01T00:00:00Z',
+         'model': 'opencode/some-free', 'lane': 'builder'},
+        {'type': 'quiet', 'wp': 'WP-01', 'ts': '2026-01-01T00:01:00Z'},
+        {'type': 'restart', 'wp': 'WP-01', 'ts': '2026-01-01T00:02:00Z'},
+        {'type': 'quiet', 'wp': 'WP-01', 'ts': '2026-01-01T00:03:00Z'},
+    ]
+    # 25 minutes after first quiet exceeds the 24-minute bound
+    from datetime import datetime, timezone
+    now_ts = datetime(2026, 1, 1, 0, 26, tzinfo=timezone.utc).timestamp()
+    plan = supervision_watch.recovery_plan(events, 'WP-01', now_ts=now_ts)
+    assert plan['bound_sec'] == 24 * 60
+    assert plan['exceeded_bound'] is True

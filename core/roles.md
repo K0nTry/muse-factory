@@ -1,8 +1,9 @@
 # Roles
 
 - Owner: gives the goal in plain words, nothing else; Muse finds or sets up the
-  target project folder and everything else. Decides only at gates and very hard
-  exceptions Muse brings after Muse's own fix-or-re-route decision.
+  target project folder and everything else. Decides only on cost outside the
+  cost lock, irreversible deletion, publishing, or a goal change, brought by
+  Muse after Muse's own decision. Chooses whatever model he wants for any role.
 - Supervisor: front end and translator. Silent unless exception, decision, or paid
   call. Sets scope, invariants, success criteria, cost and hard limits. Heartbeat
   checks. Never courier between orchestrator and builders.

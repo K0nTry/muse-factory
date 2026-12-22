@@ -25,7 +25,9 @@ sequence in order; skipping any station means NOT DONE:
 4. Run board init --plan (`python scripts/board.py init ... --plan`), then
    require ticket lint PASS before any dispatch.
 5. predispatch ALLOW before every dispatch: each of the seven INTENT sections
-   must have content; verify the actual harness by readback MATCH.
+   must have content; file-conflict check on every dispatch; the cost lock in
+   the plan/assignment governs parallel paid lanes (default 1 without a lock);
+   verify the actual harness by readback MATCH.
 6. Dispatch to a separate builder lane: Muse never builds itself; small speed = one builder lane, not self-build.
 7. Each builder lane loads GSD Core execution-only and reports named proof
    gsd=core:<name>, or the lane stops with a Failure Card.
@@ -46,9 +48,10 @@ Confirm the goal from the owner's verbatim words by running:
 
 `python scripts/board.py confirm-goal runs/<job>`
 
-Agents below Muse must not run `confirm-goal` or self-confirm. The
-board records the goal hash, time and `Goal confirmed by: muse`; the
-hash gate refuses any goal that drifted from the confirmed hash.
+Agents below Muse must not run `confirm-goal` or self-confirm; a
+self-confirmation is rejected. The board records the goal hash, time and
+`Goal confirmed by: muse`; the hash gate refuses any goal that drifted
+from the confirmed hash.
 
 ## Intent lock
 
@@ -68,7 +71,9 @@ passing packages that misses the bar is NOT DONE.
 
 - Stay silent on `NONE`.
 - Attempts exhausted come to you (Muse) first, never straight to the owner:
-  fix or re-route yourself; bring the owner in only on a very hard gate.
+  a second failure escalates to BLOCKED and only your recorded decision
+  unblocks it; bring the owner in only for cost outside the cost lock,
+  irreversible deletion, publishing, or a goal change.
 - Send only result, decision, blocker or usage.
 - At most 3 plain lines, no technical detail.
 

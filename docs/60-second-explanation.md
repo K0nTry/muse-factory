@@ -13,8 +13,9 @@ your own AI apps while they work for you.
 - A ticket closes only when a test fails before and passes after,
   and all tests pass. Proof, not a report.
 - If work gets stuck, Muse gets a short failure card first — what
-  failed and what to do now — and decides whether to fix it, re-route
-  it, or, only on a very hard gate, bring a plain decision to you.
+  failed and what to do now — and decides whether to fix it or re-route
+  it. You decide only on cost outside the agreed lock, an irreversible
+  deletion, publishing, or a goal change.
 
 V1 is free (owner decision, 2026-12-15). Honest limits: a prototype
 for supervised local use on Windows. Muse Factory runs no AI of its own —

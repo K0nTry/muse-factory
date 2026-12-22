@@ -31,20 +31,20 @@ Evidence: PLAN in the job folder.
 Role: One lane, fable-loop, named skill-load proof; runs the dispatch loop, verifies mechanically, never codes.
 Input: LINTED tickets.
 Output: Verified DONE packages, STATE and BOARD updates.
-Fence: Predispatch orchestrator fence, readback, thread-read proof of fable-loop load.
+Fence: Predispatch cost-lock fence (no model name is forced for the orchestrator), readback, thread-read proof of fable-loop load.
 Evidence: Readback file and `predispatch.log`.
 
 ## S5 — Builder
 
-Role: Max effort; on a usage hit a fallback builder continues, one single-lane model at a time, fresh short handoff (text or 1–2 images).
+Role: Max effort; on a usage hit a fallback builder continues, one lane per provider pool unless the cost lock says more, fresh short handoff (text or 1–2 images).
 Input: One ticket.
 Output: Commits on its work branch and a Return.
-Fence: `cost_policy.yaml` `single_lane_models`, `predispatch.py`, handoff rule in `docs/failure-map.md`.
+Fence: the cost lock in the plan/assignment in `cost_policy.yaml`, `predispatch.py` file-conflict check on every dispatch, handoff rule in `docs/failure-map.md`.
 Evidence: Return and gate output.
 
 ## S6 — GSD execution-only
 
-Role: Builder loads GSD Core (mandatory execution-only) and names it in the Return; no load stops the lane and sends Muse a fix-or-re-route decision with evidence (Muse fixes or re-routes; the owner is brought in only via Muse on a very hard gate).
+Role: Builder loads GSD Core (mandatory execution-only) and names it in the Return; no load stops the lane and sends Muse a fix-or-re-route decision with evidence (Muse fixes or re-routes; the owner is brought in only via Muse for cost outside the cost lock, irreversible deletion, publishing, or a goal change).
 Input: Ticket and local GSD install in the worktree.
 Output: `gsd=core:<name>` in the Return.
 Fence: Canonical Rules line, `return_check.py` GSD proof, flow/roles text.
@@ -52,7 +52,7 @@ Evidence: `evidence/gsd-load-WP-nn.txt`.
 
 ## S7 — Predispatch
 
-Role: Returns ALLOW or stops before every dispatch; one log line per check.
+Role: Returns ALLOW or stops before every dispatch; one log line per check. Parallel paid lanes only under the cost lock in the plan/assignment (default 1 without a lock); one lane per provider pool unless the lock says more; an uncommitted policy change BLOCKs; file-conflict check on every dispatch.
 Input: Ticket fields.
 Output: ALLOW/BLOCK verdict.
 Fence: `scripts/predispatch.py` (log format fixed).

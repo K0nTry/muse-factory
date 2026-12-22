@@ -9,8 +9,8 @@
 | F5 | Mandated new ticket field broke shared fixtures outside May-touch → scope REJECT | PLAN puts fixtures broken by a mandated change in May-touch; mid-run: Change Request to Muse, never silent widening |
 | F6 | Lint rejected an owner-assigned lane value (Effort) | Record the exception in STATE, open a fence WP; never hand-edit lint output |
 | F7 | Paid/approval not visible in thread metadata | Dispatch record (ticket Paid/Approval + predispatch.log line) is the evidence; never claim readback proved cost |
-| F8 | Paid ticket without approval → predispatch BLOCK | Explicit `owner-approved-YYYY-MM-DD-<scope>` value before dispatch, through Muse |
-| F9 | Provider usage limit mid-lane | Stop lane; rotate to the fallback builder under cost_policy (one single-lane model at a time); fresh short handoff = ticket + attempt + one-line state, text or 1–2 images; attempt unchanged; Muse tells the owner once |
+| F8 | Paid ticket without approval → predispatch BLOCK | Covered by the cost lock in the plan/assignment (default 1 paid lane without a lock); paid work outside the lock goes through Muse, who brings the owner in only for cost outside the lock |
+| F9 | Provider usage limit mid-lane | Stop lane; rotate to the fallback builder under the cost lock (one lane per provider pool unless the lock says more); fresh short handoff = ticket + attempt + one-line state, text or 1–2 images; attempt unchanged; Muse is told once |
 | F10 | STATE kept stale BLOCKED/RUNNING lines after final verdict | STATE shows only current state (≤15 lines); superseded lines move to evidence/ |
 | F11 | Check ids collided across waves | Unique C-ids in the PLAN before lock; never renumber inside tickets |
 | F12 | A wave ran with no PLAN file (orchestrator built one from tickets) | No dispatch without a locked PLAN; stop to Muse |

@@ -114,7 +114,8 @@ def test_config_keys():
         assert re.search(rf'^{key}:', text, re.M), key
     assert 'app: muse' in text
     assert 'speaks_on: [exception, decision, paid-call, result]' in text
-    assert 'favorites: [nvidia/stepfun-ai/step-5-preview, opencode/iceman-free]' in text
+    assert 'favorites:' not in text
+    assert 'model:' not in text
     assert 'paid_only_for: [plan, orchestrator, supervisor, decision, closer-after-stop]' in text
     assert 'judges: designers' in text
     assert 'max_attempts: 2' in text
@@ -206,7 +207,7 @@ def test_recovery_and_gate_contract():
     text = (ROOT / 'core' / 'flow.md').read_text(encoding='utf-8')
     for phrase in (
         'rotating models under the cost policy',
-        'notify the owner of usage hits',
+        'notify Muse of usage hits',
         "resume interruptions from STATE's Next",
         "Muse confirms the goal from the owner's verbatim words",
         'must not self-confirm',
@@ -292,15 +293,21 @@ def test_locks_registry():
     locks = ROOT / 'core' / 'locks.md'
     assert locks.exists()
     low = locks.read_text(encoding='utf-8').lower()
-    for phrase in ('free-only', 'ember', 'qwen', '2 attempts', 'step-12',
-                   'never a builder harness', 'mandatory execution-only'):
+    for phrase in ('free-only', '2 attempts', 'step-12',
+                   'never a builder harness', 'mandatory execution-only',
+                   'cost lock', 'recorded muse decision'):
         assert phrase in low, phrase
+    assert 'qwen' not in low
+    assert 'orchestrator_models' not in low
+    assert 'single_lane_models' not in low
 
 
-def test_config_gsd_mandatory_and_orchestrator_qwen():
+def test_config_gsd_mandatory_and_no_forced_model():
     text = (ROOT / 'adapter' / 'config.example.yaml').read_text(encoding='utf-8')
     assert 'gsd: mandatory-execution-only' in text
-    assert 'model: qwen4-35b-a3b' in text
+    assert 'model:' not in text
+    assert 'qwen' not in text.lower()
+    assert 'favorites:' not in text
     assert 'skill: fable-loop' in text
     assert 'probe-first' not in text
 

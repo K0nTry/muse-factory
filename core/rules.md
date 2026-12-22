@@ -13,5 +13,7 @@ Full access is execution permission, not freedom of goal.
 Hard limits for every package: at most 2 attempts per package (1 try + 1 retry);
 a partial Return or partial evidence is a reject; scope drift stops the work and
 returns it to the supervisor; one correction at a time before any redesign;
-attempts exhausted go to the supervisor (Muse) first — fix or re-route —
-never straight to the owner; main changes only through the single delivery commit.
+a second failure escalates to BLOCKED for the supervisor (Muse) — only a
+recorded Muse decision unblocks it, never straight to the owner; the owner is
+asked only for cost outside the cost lock, irreversible deletion, publishing,
+or a goal change; main changes only through the single delivery commit.
