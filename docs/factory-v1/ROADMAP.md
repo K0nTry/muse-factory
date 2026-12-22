@@ -39,7 +39,7 @@ Work inside the Muse Factory folder ends with verification. The orchestrator sto
 | Actor | Owns |
 |---|---|
 | Orchestrator | Job setup, ticket split, dispatch, mechanical verification, retries and STOP decisions inside the approved limits, evidence files, the local work branch |
-| Supervisor | Scope, invariants, cost and the hard limits, heartbeat supervision, the first decision on any STOP or change request (fix or re-route; the owner only on a very hard gate), the single plain message to the owner |
+| Supervisor | Scope, invariants, cost and the hard limits, heartbeat supervision, the first decision on any STOP or change request (fix or re-route; the owner only for cost outside the cost lock, irreversible deletion, publishing, or a goal change), the single plain message to the owner |
 | Owner | The goal at the start and the result at the end; decisions only where cost, direction or a fixed criterion changes |
 | External reviewer | Product judgment; Muse Factory never grades itself |
 

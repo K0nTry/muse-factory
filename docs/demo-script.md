@@ -7,9 +7,10 @@ vary by machine and time).
 
 ## 1. Usage guard picture (~20 s)
 
-**SAY:** "Before dispatching work, Muse Factory shows what your Claude and Codex
-quotas have used and when they reset. Percentages only — no account ids, no
-tokens, no session content."
+**SAY:** "Before dispatching work, Muse Factory shows what the local provider
+caches report: used, remaining, reset and how fresh the reading is. No account
+ids, no tokens, no session content — and a missing source prints UNKNOWN
+instead of inventing a number."
 
 **RUN:**
 
@@ -17,17 +18,18 @@ tokens, no session content."
 python scripts/usage_picture.py
 ```
 
-**EXPECT:** exit 0 and one line per window, for example:
+**EXPECT:** exit 0 and one line per window with used, remaining, reset, as_of,
+age and FRESH/STALE, for example:
 
 ```text
-claude five_hour: 12.6% used, resets 2026-12-15T17:40:00+00:00
-claude seven_day: 78.9% used, resets 2026-12-19T00:00:00+00:00
-codex primary_5h: 1.0% used, resets 2026-12-15T17:55:40+00:00
-codex secondary_week: 5.0% used, resets 2026-12-21T21:26:31+00:00
+claude five_hour: used 12.6% remaining 87.4% reset 2026-12-15T17:40:00+00:00 as_of <time> age <seconds> FRESH
+codex primary_5h: used 1.0% remaining 99.0% reset 2026-12-15T17:55:40+00:00 as_of <time> age <seconds> FRESH
 ```
 
-A missing source prints `<provider> <window>: UNKNOWN`; exit 2 when neither
-source can be read. `--guard` prints `ALLOW|BLOCK|UNKNOWN` lines instead.
+A reading older than 15 minutes, or whose reset has passed, prints STALE. A
+missing source prints UNKNOWN — no number is invented; exit 2 when no source
+can be read. `--json` prints the same picture as JSON; `--guard` prints the
+predispatch `ALLOW|BLOCK|UNKNOWN` verdicts from the same picture.
 
 ## 2. Dependency check (~10 s)
 

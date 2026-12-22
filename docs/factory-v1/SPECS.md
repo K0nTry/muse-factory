@@ -16,7 +16,7 @@ These are the criteria an external reviewer judges. Each one is PASS or FAIL wit
 | 2 | One clear place to look | A single record per job states the phase, the next action, the stop state and the owner-visible result; entry points in the folder lead to it |
 | 3 | The supervisor can act as front end and translator | A fresh session in the folder reports the supervisor role and when it speaks to the owner, from the folder alone |
 | 4 | Goal in, result out, owner never in technical gates | The flow runs from one owner goal to a result record; gate, verify, retry and delivery stay with agents |
-| 5 | Failures stop cleanly and never pass silently | A failing or partial package is rejected by a script and retried inside the attempt limit; a repeated failure stops to Muse first, who fixes or re-routes it (the owner only on a very hard gate), with no false pass |
+| 5 | Failures stop cleanly and never pass silently | A failing or partial package is rejected by a script and retried inside the attempt limit; a repeated failure escalates to BLOCKED for Muse first, who fixes or re-routes it (only a recorded Muse decision unblocks it; the owner only for cost outside the cost lock, irreversible deletion, publishing, or a goal change), with no false pass |
 | 6 | Cost is controlled | Builder routing prefers models shown as free; paid calls are an explicit, approved list; the record shows what was used |
 | 7 | Shareable and reviewable, with no secrets or personal data | Published files carry no home paths, names, tokens or credentials; job scratch stays out of published history; the review pack states how to check the work |
 

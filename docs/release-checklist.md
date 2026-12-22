@@ -6,8 +6,8 @@ local preview waits on the owner licence decision.
 
 ## Code
 
-- [x] Full test suite green: `python -m pytest -q` -> `204 passed`
-  (2026-12-15).
+- [x] Full test suite green: run `python -m pytest -q` and require exit 0
+  (no hard-coded test count is recorded here).
 - [x] Secret scan clean: `python scripts/secret_scan.py` ->
   `OK: scanned 89 files, no secrets found` (tracked files, 2026-12-15).
 - [ ] Re-run both checks on the exact release commit.

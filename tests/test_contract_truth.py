@@ -27,3 +27,18 @@ def test_board_subcommands_are_real():
 
 def test_reissue_is_absent():
     assert "reissue" not in DOC
+    assert "attempt-exception" not in DOC
+    assert "attempt_exception" not in DOC
+
+
+def test_escalation_and_usage_truth():
+    low = DOC.lower()
+    assert "escalates" in low and "recorded muse decision" in low
+    assert "checkedat" in low and "--json" in low
+    assert "15 minutes" in low
+
+
+def test_no_hard_coded_suite_count_in_release_checklist():
+    text = (ROOT / "docs" / "release-checklist.md").read_text(encoding="utf-8")
+    assert not re.search(r"\d+ passed", text)
+    assert "python -m pytest -q" in text

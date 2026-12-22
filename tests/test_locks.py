@@ -19,7 +19,7 @@ BOARD = ROOT / 'scripts' / 'board.py'
 sys.path.insert(0, str(ROOT / 'scripts'))
 import predispatch  # noqa: E402
 
-LOCK_NAMES = ['Free-only', 'Orchestrator', 'One qwen lane', 'Max attempts',
+LOCK_NAMES = ['Free-only', 'Max attempts', 'Cost lock',
               'Step-12', 'Pi harness', 'GSD', 'Lock binding']
 FILE_RE = re.compile(r'[\w./-]+\.(?:py|md|yaml)$')
 
@@ -58,18 +58,21 @@ def test_every_anchor_names_existing_files_that_mention_what_it_claims():
 def test_stated_values_are_the_ones_the_code_reads():
     rows = _rows()
     policy = predispatch.load_policy()
-    assert policy['single_lane_models'] == ['qwen']
-    assert 'single_lane_models: [qwen]' in rows['One qwen lane'][1]
     assert policy['max_attempts'] == 2
     assert 'max 2 attempts' in rows['Max attempts'][1]
+    assert 'recorded Muse decision' in rows['Max attempts'][1]
     assert 'pi' in policy['forbidden_builder_harnesses']
     assert 'never a builder harness' in rows['Pi harness'][1]
-    assert policy['orchestrator_models'] == ['nvidia/qwen/qwen4-35b-a3b']
-    assert 'qwen4' in rows['Orchestrator'][1]
-    assert policy['free_models']
+    assert 'default 1' in rows['Cost lock'][1]
+    assert 'one lane per provider pool' in rows['Cost lock'][1]
+    assert 'uncommitted policy change' in rows['Cost lock'][1]
     assert 'never GSD-lite' in rows['GSD'][1]
     assert '## S12 ' in (ROOT / 'docs' / 'stations.md').read_text(encoding='utf-8')
     assert 'not approved' in rows['Step-12'][1]
+    low = LOCKS.read_text(encoding='utf-8').lower()
+    assert 'qwen4' not in low
+    assert 'orchestrator_models' not in low
+    assert 'single_lane_models' not in low
 
 
 def _confirmable_job(tmp_path):

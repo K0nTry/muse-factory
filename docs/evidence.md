@@ -142,9 +142,9 @@ Each public result claim in README.md and this file, with its proof: an existing
 
 | claim | source | proof |
 |---|---|---|
-| **Automatic tests:** all 392 passed in a full local check on Windows on 2026-12-19. Python is the language the checks are written in. | README.md | not proven yet |
+| **Automatic tests:** the full local check is `python -m pytest -q` on Windows; no hard-coded test count is claimed here. Python is the language the checks are written in. | README.md | not proven yet |
 | **A real job:** Muse Factory built a small habit-tracker demo for its owner. All 7 of the demo's tests passed. | README.md | docs/evidence.md#Real-owner run (2026-12-14) |
-| 392 tests passing on Windows, on this tree | README.md | not proven yet |
+| Full suite on Windows, on this tree: run `python -m pytest -q` and require exit 0; no hard-coded count is claimed | README.md | not proven yet |
 | Habit-tracker demo. Three planned packages accepted with red-green proof, two of them built in parallel. The integration check caught test pollution, and a corrective package fixed it. Final: 7/7 tests, command-line smoke test exit 0, board DONE, close check OK. The goal was confirmed from the owner's own words; an agent executed the confirm command in the supervised run | README.md | docs/evidence.md#Real-owner run (2026-12-14) |
 | WP-PASS: έκλεισε PASS, Return 7/7, Gate exit 0 (`WP-PASS result=5`), | docs/evidence.md | not proven yet |
 | WP-FAIL: καταγράφηκε FAIL και σταμάτησε, Return 7/7, Gate exit 1 | docs/evidence.md | not proven yet |
