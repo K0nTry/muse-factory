@@ -158,13 +158,13 @@ Recorded on 2026-12-22 for the tree at `c0f6b92`. No new mechanisms; evidence on
 
 ## 2026-12-22 final tree
 
-Recorded 2026-12-22, after the fixes above (mechanical checker log, 642/643 resolution). A commit cannot contain its own SHA or its own CI run link, so this entry is completed in two steps: the commit carrying the checker log and the edits above (call it A) contains the full-suite result for A's tree and a placeholder for A's CI link; a one-commit follow-up then adds A's full SHA and CI link here and changes nothing else (`docs/evidence.md` only). Cold reader: `git log --oneline -3` — HEAD is the follow-up, its parent is A; verify with `git diff <A>..HEAD --stat`. CI for A is linked below in the follow-up; CI for the follow-up HEAD itself is the GitHub Actions run on that commit (same 4-job matrix, required green), not linkable from inside itself.
+Recorded 2026-12-22, after the fixes above (mechanical checker log, 642/643 resolution). A commit cannot contain its own SHA or its own CI run link, so this entry was completed in two steps: commit A (`ad1af7d0b0c26835ed6d3a3839f04ad5b771041c`) carries the checker log, the edits above and the full-suite result for A's tree; this follow-up commit adds A's full SHA and CI link here and changes nothing else (`docs/evidence.md` only). Cold reader: `git log --oneline -3` — HEAD is this follow-up, its parent is A; verify with `git diff ad1af7d0b0c26835ed6d3a3839f04ad5b771041c..HEAD --stat`. CI for A is linked below; CI for this follow-up HEAD itself is the GitHub Actions run on that commit (same 4-job matrix, required green), not linkable from inside itself.
 
 | Check | Observation |
 |---|---|
 | Full suite (final tree, local) | `python -m pytest -q` (Windows, this worktree) exit 0. Tail: `643 passed in 451.07s (0:07:31)`. Local run on A's tree before the follow-up pointer edit; exact-tree proof is A's CI run below. |
-| Commit A (tree of the claims above) | Full SHA added by the follow-up commit (see intro). |
-| CI (commit A) | GitHub Actions run link added by follow-up commit; 4/4 jobs required green. |
+| Commit A (tree of the claims above) | `ad1af7d0b0c26835ed6d3a3839f04ad5b771041c`. This follow-up commit is its docs-only child (`docs/evidence.md` only). |
+| CI (commit A) | GitHub Actions run https://github.com/K0nTry/muse-factory/actions/runs/51078327244 for `ad1af7d0b0c26835ed6d3a3839f04ad5b771041c`: status completed, conclusion success, 4/4 jobs green (`test (windows-latest, 3.9)`, `test (ubuntu-24.04, 3.9)`, `test (windows-latest, 3.12.10)`, `test (ubuntu-24.04, 3.12.10)`). |
 | Independent checker (final) | See the Independent checker row in the 2026-12-22 proof run section above; actual output at `docs/evidence-checker-2026-12-22.txt`. |
 | Suite count (final) | 643 observed (see Suite count note above); 642 closed as a wrong brief number. |
 
