@@ -1955,6 +1955,18 @@ def _proof_repo(job, ev, scratch):
                                      ev.get('head') or 'HEAD')[0] == 0):
                     return target
             break
+    # No bundle (a lane that committed nothing leaves none): the git repository
+    # that holds the job folder, checked out at the accepted head in a scratch
+    # clone (its working tree must hold the claimed files), but only if both
+    # accepted refs resolve there.
+    rc, root, _err = _git_run(job, 'rev-parse', '--show-toplevel')
+    if rc == 0 and all(ref and _git_run(root, 'rev-parse', '--verify', f'{ref}^{{commit}}')[0] == 0
+                       for ref in (ev.get('base'), ev.get('head'))):
+        target = tempfile.mkdtemp(prefix='close-proof-')
+        scratch.append(target)
+        if (_git_run(target, 'clone', '-q', root, '.')[0] == 0
+                and _git_run(target, 'checkout', '-q', '--detach', ev['head'])[0] == 0):
+            return target
     return repo
 
 

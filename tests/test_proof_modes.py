@@ -325,3 +325,61 @@ def test_proof_mode_fails_closed():
                    'Work range: abc..def'):
         mode, message = return_check.proof_mode(header + may)
         assert mode == 'error' and message, header
+
+
+# Lane worktree removed before close-check (spec 18-20)
+
+def _lane_range_work(tmp_path):
+    """Range work committed on a linked lane worktree; the lane commits nothing
+    after dispatch. Returns (repo, lane, base, tip)."""
+    repo, base = _repo(tmp_path)
+    lane = tmp_path / 'lane'
+    _git(repo, 'worktree', 'add', '-q', '-b', BRANCH, str(lane), base)
+    tip = _commit(lane, {'src/a.py': 'VALUE = 2\n'}, 'work')
+    return repo, lane, base, tip
+
+
+def test_range_18_close_check_reproves_after_lane_worktree_removed(tmp_path):
+    repo, lane, base, tip = _lane_range_work(tmp_path)
+    job = repo / 'runs' / 'job'
+    _setup(job, ['src/a.py'], [f'Work range: {base}..{tip}'])
+    _dispatch(job, lane)
+    _return(job, BRANCH, base, tip, ['src/a.py'])
+    proc = _accept(job, lane)
+    assert proc.returncode == 0, _out(proc)
+    _git(repo, 'worktree', 'remove', '--force', str(lane))
+    proc = _close(job)
+    assert proc.returncode == 0, _out(proc)
+    assert proc.stdout.strip() == 'OK', _out(proc)
+
+
+def test_range_19_close_check_refuses_when_job_repo_lacks_the_commits(tmp_path):
+    repo, lane, base, tip = _lane_range_work(tmp_path)
+    other = tmp_path / 'other'
+    other.mkdir()
+    _git(other, 'init', '-q')
+    _commit(other, {'notes.txt': 'unrelated\n'}, 'unrelated history')
+    job = other / 'runs' / 'job'
+    _setup(job, ['src/a.py'], [f'Work range: {base}..{tip}'])
+    _dispatch(job, lane)
+    _return(job, BRANCH, base, tip, ['src/a.py'])
+    assert _accept(job, lane).returncode == 0
+    _git(repo, 'worktree', 'remove', '--force', str(lane))
+    proc = _close(job)
+    assert proc.returncode == 1, _out(proc)
+    assert 'not a git repo (or repo gone)' in proc.stdout
+
+
+def test_range_20_close_check_refuses_return_claiming_file_outside_range(tmp_path):
+    repo, lane, base, tip = _lane_range_work(tmp_path)
+    job = repo / 'runs' / 'job'
+    _setup(job, ['src/a.py'], [f'Work range: {base}..{tip}'])
+    _dispatch(job, lane)
+    _return(job, BRANCH, base, tip, ['src/a.py'])
+    assert _accept(job, lane).returncode == 0
+    _return(job, BRANCH, base, tip, ['src/a.py', 'other.txt'])
+    _git(repo, 'worktree', 'remove', '--force', str(lane))
+    proc = _close(job)
+    assert proc.returncode == 1, _out(proc)
+    assert 'return_check REJECT' in proc.stdout
+    assert 'other.txt' in proc.stdout
