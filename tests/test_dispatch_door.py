@@ -181,18 +181,20 @@ def test_runtime_mode_not_full_access_blocks(tmp_path):
     assert _events(job, 'dispatched', 'WP-001') == []
 
 
-def test_non_ember_orchestrator_blocks(tmp_path):
+def test_non_ember_orchestrator_allows(tmp_path):
+    # Stations are roles; no model is forced for the orchestrator station.
     job = _job(tmp_path, [('WP-001', {'lane': 'orchestrator',
                                        'model': 'opencode/qwen3-coder-free',
                                        'skills': 'fable-loop'})])
     repo = _repo(tmp_path)
     proc = _dispatch(job, 'WP-001', repo, tmp_path / 'wt')
-    assert proc.returncode == 3, proc.stdout + proc.stderr
-    assert 'orchestrator not ember' in (proc.stdout + proc.stderr).lower()
-    assert _events(job, 'dispatched', 'WP-001') == []
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _events(job, 'dispatched', 'WP-001') != []
 
 
-def test_second_qwen_blocks_and_loser_patch_saved(tmp_path):
+def test_second_builder_same_file_blocks_and_loser_patch_saved(tmp_path):
+    # Both tickets touch src/a.py: file conflict blocks the second dispatch
+    # on every path (door included), whichever models the owner chose.
     job = _job(tmp_path, [
         ('WP-001', {'model': 'opencode/qwen3-coder-free'}),
         ('WP-002', {'model': 'openrouter/qwen/qwen3-coder:free'}),
@@ -206,7 +208,7 @@ def test_second_qwen_blocks_and_loser_patch_saved(tmp_path):
     (wt2 / 'src' / 'a.py').write_text('VALUE = 99\n', encoding='utf-8')
     proc = _dispatch(job, 'WP-002', repo, wt2)
     assert proc.returncode == 3, proc.stdout + proc.stderr
-    assert 'qwen' in (proc.stdout + proc.stderr).lower()
+    assert 'file conflict' in (proc.stdout + proc.stderr).lower()
     patch = job / 'rejected' / 'WP-002-loser.patch'
     assert patch.is_file(), 'loser-lane work must be saved under rejected/'
     assert 'VALUE = 99' in patch.read_text(encoding='utf-8')

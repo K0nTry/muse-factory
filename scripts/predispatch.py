@@ -4,10 +4,19 @@
 Checks dispatch fields, the declared harness and lane, the job intent card,
 cost_policy.yaml, concurrent work on BOARD.md, the attempt cap,
 and — for paid tickets only — `usage_picture.py --guard` (BLOCK or UNKNOWN
-stops paid dispatch). Builder lanes additionally require the recorded GSD
-load trace `evidence/gsd-load-WP-nn.txt` carrying a `GSD PROVEN` line
+stops paid dispatch). Stations are roles: no model name is forced anywhere
+here; the owner chooses the model per station. A `cost_lock:` line in the
+ticket header or the job PLAN.md governs how many parallel paid lanes may
+run (default 1 from policy); an uncommitted cost_policy.yaml (git diff
+against HEAD) BLOCKs. Two RUNNING/VERIFY tickets may not touch the same
+file (May touch overlap BLOCKs on every dispatch path). Builder lanes
+additionally require the recorded GSD load trace
+`evidence/gsd-load-WP-nn.txt` carrying a `GSD PROVEN` line
 (supervision_watch --skills output); without it the ticket BLOCKs with
-`GSD missing`. Prints ALLOW or BLOCK with reasons; exit 0 on ALLOW,
+`GSD missing`. Pre-dispatch the builder session does not exist yet, so the
+orchestrator records its own session's line into the WP trace file before
+dispatch; the builder lane still proves its own skill load by name/path
+before building. Prints ALLOW or BLOCK with reasons; exit 0 on ALLOW,
 3 on BLOCK. Every check appends one auditable line to the job's
 predispatch.log (timestamp, ticket, model, paid, decision, reasons).
 Free tickets never trigger the usage call.
@@ -18,8 +27,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import store
-from ticket_lint import (NON_BUILDER_LANES, dispatch_field_errors, rules_errors,
-                         ticket_fields)
+from ticket_lint import (NON_BUILDER_LANES, dispatch_field_errors, may_touch,
+                         rules_errors, ticket_fields)
 
 DEFAULT_POLICY = Path(__file__).resolve().parent.parent / 'cost_policy.yaml'
 GUARD_SCRIPT = Path(__file__).resolve().parent / 'usage_picture.py'
@@ -29,7 +38,8 @@ DEFAULTS = {
     'single_lane_models': [],
     'forbidden_builder_harnesses': [],
     'free_models': [],
-    'orchestrator_models': ['opencode/muse-ember-1.1-free'],
+    # Empty = no restriction: the owner picks any model for any station.
+    'orchestrator_models': [],
     'max_concurrent_paid': 1,
     'max_attempts': 2,
     'max_builders_per_provider': 1,
@@ -138,13 +148,63 @@ def _board_rows(jobdir):
     return rows
 
 
-def _active_ticket_fields(jobdir, rows, exclude_wp):
+def _active_tickets(jobdir, rows, exclude_wp):
+    """(wp, fields, may_touch paths) for each RUNNING/VERIFY ticket."""
     for wp, row in rows.items():
         if wp == exclude_wp or row['status'] not in ('RUNNING', 'VERIFY'):
             continue
         text = _find_ticket(jobdir, wp)
         if text:
-            yield ticket_fields(text)
+            yield wp, ticket_fields(text), may_touch(text)
+
+
+def _paths_overlap(a, b):
+    """True when may-touch paths are equal or one is a directory of the other."""
+    a = str(a).strip().rstrip('/')
+    b = str(b).strip().rstrip('/')
+    return bool(a) and bool(b) and (a == b or b.startswith(a + '/')
+                                    or a.startswith(b + '/'))
+
+
+_COST_LOCK_RE = re.compile(r'^(?:cost_lock|max_concurrent_paid)[ \t]*:[ \t]*(\d+)',
+                           re.M | re.I)
+
+
+def _cost_lock_limit(jobdir, ticket_text):
+    """Parallel paid lanes allowed by the job's lock, or None for the policy
+    default (1). The ticket header wins over the job PLAN.md."""
+    for text in (ticket_text or '',):
+        m = _COST_LOCK_RE.search(text)
+        if m:
+            return int(m.group(1))
+    try:
+        plan_text = (Path(jobdir) / 'PLAN.md').read_text(encoding='utf-8',
+                                                          errors='replace')
+    except OSError:
+        return None
+    m = _COST_LOCK_RE.search(plan_text)
+    return int(m.group(1)) if m else None
+
+
+def _policy_dirty_on_disk(path=None):
+    """True when the policy file differs from committed HEAD (git diff)."""
+    p = Path(path) if path else DEFAULT_POLICY
+    try:
+        top = subprocess.run(['git', '-C', str(p.parent), 'rev-parse',
+                              '--show-toplevel'],
+                             capture_output=True, text=True, encoding='utf-8',
+                             errors='replace', timeout=30)
+        if top.returncode != 0:
+            return False
+        root = Path(top.stdout.strip())
+        rel = p.resolve().relative_to(root.resolve())
+        proc = subprocess.run(['git', '-C', str(root), 'diff', '--quiet',
+                               'HEAD', '--', str(rel)],
+                              capture_output=True, text=True, encoding='utf-8',
+                              errors='replace', timeout=30)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return proc.returncode == 1
 
 
 def _provider_of(model):
@@ -163,10 +223,8 @@ def effective_attempt_count(events, wp):
 
 
 def effective_attempt_cap(events, wp, base):
-    """Policy cap plus one per recorded `attempt_exception` event for wp."""
-    return int(base) + sum(1 for ev in events
-                           if ev.get('type') == 'attempt_exception'
-                           and ev.get('wp') == wp)
+    """The attempt cap is the policy `max_attempts` only; no event raises it."""
+    return int(base)
 
 
 def usage_interruptions(events, wp):
@@ -194,7 +252,11 @@ def _is_paid(model, free_models=()):
 def _gsd_trace_ok(jobdir, wp):
     """WP-03: the recorded GSD load trace for this ticket's lane —
     evidence/gsd-load-WP-nn.txt carrying a `GSD PROVEN skill=... path=...`
-    line (supervision_watch --skills output). A declaration is not a trace."""
+    line (supervision_watch --skills output). Pre-dispatch the builder
+    session does not exist yet, so the orchestrator records its own
+    session's line (optionally suffixed `recorded_by=orchestrator
+    session=<id>`); the builder lane still proves its own load by
+    name/path before building. A declaration is not a trace."""
     path = Path(jobdir) / 'evidence' / f'gsd-load-{wp}.txt'
     try:
         text = path.read_text(encoding='utf-8', errors='replace')
@@ -205,6 +267,8 @@ def _gsd_trace_ok(jobdir, wp):
 
 
 def _run_guard(model=None):
+    # Usage routing only: map the model family to its usage pool for the
+    # guard query; this never restricts which model the owner may choose.
     name = str(model or '').strip().lower().split('/')[-1]
     prov = ('claude' if name.startswith('claude')
             else 'codex' if name.startswith(('gpt', 'codex')) else None)
@@ -242,23 +306,31 @@ def _intent_errors(jobdir):
 
 
 def check(jobdir, wp, policy=None, guard_fn=None, door=False, cooling_fn=None,
-          extra_reasons=()):
+          extra_reasons=(), policy_dirty=None):
     """Return (decision, reasons, fields) for the ticket's declared dispatch.
 
     `door=True` (board.py dispatch) adds the door-only rules: at most
-    `max_builders_per_provider` active builder lanes per provider, and the
-    cooling picture via `cooling_fn` (0-arg -> usage_picture guard code).
+    `max_builders_per_provider` active builder lanes per provider (or the
+    job's `cost_lock:` when set), and the cooling picture via `cooling_fn`
+    (0-arg -> usage_picture guard code). `policy_dirty=None` auto-detects an
+    uncommitted policy file via git diff; pass True/False to force it.
     `extra_reasons` carries fence reasons the caller already proved.
     """
     jobdir = Path(jobdir)
     reasons = []
     fields = ticket_fields('')
+    policy_path = policy if isinstance(policy, (str, Path)) else None
     try:
         if policy is None or isinstance(policy, (str, Path)):
             policy = load_policy(policy)
     except Exception:
         policy = dict(DEFAULTS)
         reasons.append('cost policy unreadable')
+    dirty = (_policy_dirty_on_disk(policy_path) if policy_dirty is None
+             else bool(policy_dirty))
+    if dirty:
+        reasons.append('cost policy uncommitted: cost_policy.yaml differs '
+                       'from HEAD (commit it before dispatch)')
     text = _find_ticket(jobdir, wp)
     field_errors = []
     if text is None:
@@ -274,12 +346,7 @@ def check(jobdir, wp, policy=None, guard_fn=None, door=False, cooling_fn=None,
             skills = re.search(r'^Skills:[ \t]*([^\n]*)', header, re.M)
             if not skills or 'fable-loop' not in re.split(r'[,\s]+', skills[1].lower()):
                 field_errors.append('orchestrator requires Skills: fable-loop')
-            model_low = str(fields['Model'] or '').strip().lower()
-            allowed = [str(m).strip().lower()
-                       for m in policy.get('orchestrator_models', ())]
-            if model_low and (model_low not in allowed if allowed
-                              else 'ember' not in model_low):
-                field_errors.append('orchestrator not Ember')
+            # No forced orchestrator model: any model the owner chose passes.
         elif lane not in NON_BUILDER_LANES and any(
                 harness == name or harness.startswith(name + '-')
                 for name in policy['forbidden_builder_harnesses']):
@@ -293,11 +360,26 @@ def check(jobdir, wp, policy=None, guard_fn=None, door=False, cooling_fn=None,
                 and not _gsd_trace_ok(jobdir, wp):
             reasons.append('GSD missing')
     rows = _board_rows(jobdir)
-    active_fields = list(_active_ticket_fields(jobdir, rows, wp))
+    active = list(_active_tickets(jobdir, rows, wp))
+    lock = _cost_lock_limit(jobdir, text) if text else None
+    # File conflict on every dispatch path: a May-touch overlap with a
+    # RUNNING/VERIFY ticket BLOCKs. The wording carries 'more than one
+    # active' so board.py's loser-patch saver fires without a board change.
+    mine = may_touch(text) if text else []
+    if mine:
+        for other_wp, _ofields, opaths in active:
+            overlap = sorted({p for p in mine
+                              if any(_paths_overlap(p, o) for o in opaths)})
+            if overlap:
+                reasons.append(
+                    f"file conflict (may-touch): more than one active lane "
+                    f"touches {', '.join(overlap)} (with {other_wp})")
+    # Generic policy mechanism only: names listed in policy (repo policy
+    # lists none) may run one lane at a time; nothing is hardcoded here.
     for name in policy['single_lane_models']:
         pattern = re.compile(rf'(?<![a-z0-9]){re.escape(name)}', re.I)
-        count = sum(bool(pattern.search(active['Model'] or ''))
-                    for active in [*active_fields, fields])
+        count = sum(bool(pattern.search(active_fields['Model'] or ''))
+                    for _wp, active_fields, _paths in [*active, (wp, fields, [])])
         if count > 1:
             reasons.append(f'more than one active {name} lane on BOARD including this dispatch')
     reasons += [str(r) for r in extra_reasons]
@@ -306,16 +388,20 @@ def check(jobdir, wp, policy=None, guard_fn=None, door=False, cooling_fn=None,
         provider = _provider_of(fields['Model'])
         if (provider and lane_low and lane_low != 'orchestrator'
                 and lane_low not in NON_BUILDER_LANES):
-            try:
-                cap = int(policy.get('max_builders_per_provider', 1))
-            except (TypeError, ValueError):
-                cap = 1
+            # One builder per provider pool by default; a cost_lock says more.
+            if lock is not None:
+                cap = lock
+            else:
+                try:
+                    cap = int(policy.get('max_builders_per_provider', 1))
+                except (TypeError, ValueError):
+                    cap = 1
             n_active = 0
-            for active in active_fields:
-                a_lane = (active.get('Lane') or '').strip().lower()
+            for _wp, active_fields, _paths in active:
+                a_lane = (active_fields.get('Lane') or '').strip().lower()
                 if (a_lane and a_lane != 'orchestrator'
                         and a_lane not in NON_BUILDER_LANES
-                        and _provider_of(active.get('Model')) == provider):
+                        and _provider_of(active_fields.get('Model')) == provider):
                     n_active += 1
             if n_active >= cap:
                 reasons.append(f'second builder on provider {provider}')
@@ -386,11 +472,12 @@ def check(jobdir, wp, policy=None, guard_fn=None, door=False, cooling_fn=None,
             reasons.append('missing approval event for paid model')
     # A paid model's false free declaration still goes through the usage guard.
     if paid and (not field_errors or declared_paid == 'no'):
-        running = sum(_is_paid(active['Model'], free_models)
-                      for active in active_fields)
-        if running >= int(policy['max_concurrent_paid']):
-            reasons.append(
-                f"max_concurrent_paid reached ({running}/{policy['max_concurrent_paid']})")
+        running = sum(_is_paid(active_fields['Model'], free_models)
+                      for _wp, active_fields, _paths in active)
+        # The job's cost lock governs; without one the policy default (1) does.
+        paid_cap = lock if lock is not None else int(policy['max_concurrent_paid'])
+        if running >= paid_cap:
+            reasons.append(f"max_concurrent_paid reached ({running}/{paid_cap})")
         guard = guard_fn or (lambda: _run_guard(fields['Model']))
         try:
             code = guard()
@@ -424,11 +511,12 @@ def _policy_free_models(policy=None):
 
 
 def check_and_log(jobdir, wp, policy=None, guard_fn=None, log_path=None,
-                  door=False, cooling_fn=None, extra_reasons=()):
+                  door=False, cooling_fn=None, extra_reasons=(), policy_dirty=None):
     decision, reasons, fields = check(jobdir, wp, policy=policy,
                                       guard_fn=guard_fn, door=door,
                                       cooling_fn=cooling_fn,
-                                      extra_reasons=extra_reasons)
+                                      extra_reasons=extra_reasons,
+                                      policy_dirty=policy_dirty)
     target = Path(log_path) if log_path else Path(jobdir) / 'predispatch.log'
     try:
         _append_log(target, wp, fields, decision, reasons, _policy_free_models(policy))
