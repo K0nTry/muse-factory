@@ -228,8 +228,14 @@ def effective_attempt_count(events, wp):
 
 
 def effective_attempt_cap(events, wp, base):
-    """The attempt cap is the policy `max_attempts` only; no event raises it."""
-    return int(base)
+    """Policy `max_attempts`, plus 2 fresh attempts per recorded Muse
+    retry/reroute decision (mirrors board.py _attempt_cap, so a Muse
+    decision unblocking an escalated package actually admits the retry)."""
+    granted = sum(1 for ev in events
+                  if ev.get('type') == 'muse_decision' and ev.get('wp') == wp
+                  and str(ev.get('decision') or '').lower().startswith(
+                      ('retry', 'reroute')))
+    return int(base) + 2 * granted
 
 
 def usage_interruptions(events, wp):

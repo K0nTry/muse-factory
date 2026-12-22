@@ -163,3 +163,11 @@ def test_retry_guard_cleared_by_muse_decision():
     assert predispatch._retry_after_failure_reason(evs, 'WP-001', 'm', 'h')
     evs.append({'type': 'muse_decision', 'wp': 'WP-001', 'by': 'muse', 'ts': '3'})
     assert predispatch._retry_after_failure_reason(evs, 'WP-001', 'm', 'h') is None
+
+def test_attempt_cap_grows_with_muse_retry_decision():
+    import predispatch
+    assert predispatch.effective_attempt_cap([], 'WP-001', 2) == 2
+    retry = [{'type': 'muse_decision', 'wp': 'WP-001', 'decision': 'retry'}]
+    assert predispatch.effective_attempt_cap(retry, 'WP-001', 2) == 4
+    stop = [{'type': 'muse_decision', 'wp': 'WP-001', 'decision': 'stop'}]
+    assert predispatch.effective_attempt_cap(stop, 'WP-001', 2) == 2
