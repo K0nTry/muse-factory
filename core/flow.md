@@ -147,6 +147,7 @@ Orchestrator, mechanical; any failure rejects the package.
    the next package. Accept auto-writes an evidence card; a reject, BLOCKED or
    STOPPED auto-writes a Failure Card with its F-code.
 Done when STATE shows the package accepted with its evidence.
+Proof modes (ticket header before `May touch:`, one mode line at most): `Work range: <base>..<tip>` = work already committed, base is the range base, tip is an ancestor of head; `Records: yes` = untracked job records, Gate red at dispatch and green now. Other or repeated mode lines are rejected.
 
 ## Retry and stop
 

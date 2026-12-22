@@ -25,6 +25,8 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "return.md"
 PLACEHOLDER = re.compile(r"<[^<>\n]+>")
 EVIDENCE = re.compile(r"^(PASS|FAIL) (.+) exit=(-?\d+)\b")
 IDENTITY_FIELD = re.compile(r"\b(branch|base|head)=(\S+)")
+MODE_LINE = re.compile(r"^\s*(Records|Work range):")
+RANGE_LINE = re.compile(r"^Work range:\s+([0-9a-f]{40})\.\.([0-9a-f]{40})$")
 
 
 def _fields(text):
@@ -35,6 +37,31 @@ def _fields(text):
         for i, match in enumerate(matches)
     }
     return found, values
+
+
+def proof_mode(ticket_text):
+    """Proof mode from the ticket header (lines before `May touch:`):
+    ('normal', None), ('records', None), ('range', (base, tip)) or
+    ('error', message). An error is always a rejection (fail closed)."""
+    header = []
+    for line in ticket_text.splitlines():
+        if line.strip() == "May touch:":
+            break
+        header.append(line.strip())
+    modes = [line for line in header if MODE_LINE.match(line)]
+    if not modes:
+        return "normal", None
+    if len(modes) > 1:
+        return "error", "repeated or mixed proof mode lines: use exactly one Records or Work range line"
+    line = modes[0]
+    if line == "Records: yes":
+        return "records", None
+    match = RANGE_LINE.match(line)
+    if match:
+        return "range", (match[1], match[2])
+    if line.startswith("Work range:"):
+        return "error", f"malformed Work range (need <base>..<tip> with full 40-char lowercase shas): {line!r}"
+    return "error", f"malformed Records line (only 'Records: yes' is allowed): {line!r}"
 
 
 def check(ticket_text, return_text, actual_files=None, base_dir=None):
@@ -83,11 +110,18 @@ def check(ticket_text, return_text, actual_files=None, base_dir=None):
             reasons.append("GSD load proof missing: lane stop")
         elif not re.search(r"\bsession=\S+", skills):
             reasons.append("GSD session evidence missing: lane stop")
+    mode, value = proof_mode(ticket_text)
+    if mode == "error":
+        reasons.append(f"PROOF MODE: {value}")
     identity = dict(IDENTITY_FIELD.findall(values["Identity"]))
-    if identity.get("base") and identity.get("head") \
-            and identity["base"] == identity["head"]:
+    same = bool(identity.get("base")) and identity.get("base") == identity.get("head")
+    if mode == "records" and not same:
+        reasons.append("RECORDS: Identity head must equal base (the lane commits nothing)")
+    elif mode != "records" and same:
         # B4: base == head can never prove a change - reject on its face.
         reasons.append("degenerate Identity: base == head can never prove a change")
+    if mode == "range" and identity.get("base") and identity["base"] != value[0]:
+        reasons.append(f"RANGE: Identity base {identity['base']} is not the Work range base {value[0]}")
     files = set(re.findall(r"^- (.+)$", values["Files"], re.M))
     outside = sorted(files - set(may_touch(ticket_text)))
     if outside:
@@ -135,13 +169,19 @@ def check(ticket_text, return_text, actual_files=None, base_dir=None):
     return "ACCEPT", []
 
 
-def _actual_files(repo, return_text):
+def _actual_files(repo, return_text, ticket_text=""):
+    mode, value = proof_mode(ticket_text)
+    if mode == "error":
+        raise ValueError(value)
+    if mode == "records":
+        return list(may_touch(ticket_text))
     _, values = _fields(return_text)
     identity = dict(IDENTITY_FIELD.findall(values.get("Identity", "")))
     if "base" not in identity or "head" not in identity:
         raise ValueError("Identity lacks base= or head=")
+    base, tip = value if mode == "range" else (identity["base"], identity["head"])
     result = subprocess.run(
-        ["git", "-C", repo, "diff", "--name-only", "-z", identity["base"], identity["head"]],
+        ["git", "-C", repo, "diff", "--name-only", "-z", base, tip],
         capture_output=True)
     if result.returncode:
         raise ValueError(result.stderr.decode("utf-8", "replace").strip() or "git diff failed")
@@ -171,11 +211,17 @@ def _dispatch_mismatch(ticket_path, report_text):
             dispatched = event
     if not dispatched:
         return []
+    ticket_text = Path(ticket_path).read_text(encoding="utf-8", errors="replace") \
+        if Path(ticket_path).is_file() else ""
+    mode, value = proof_mode(ticket_text)
+    expected = {"branch": dispatched.get("branch"), "base": dispatched.get("base")}
+    if mode == "range":
+        expected["base"] = value[0]
     _, values = _fields(report_text)
     ident = dict(IDENTITY_FIELD.findall(values.get("Identity", "")))
-    return [f"{key}: dispatch={dispatched[key]} return={ident[key]}"
+    return [f"{key}: expected={expected[key]} return={ident[key]}"
             for key in ("branch", "base")
-            if dispatched.get(key) and ident.get(key) and dispatched[key] != ident[key]]
+            if expected[key] and ident.get(key) and expected[key] != ident[key]]
 
 
 def main(argv=None):
@@ -191,15 +237,20 @@ def main(argv=None):
         pass
     ticket = Path(args.ticket).read_text(encoding="utf-8")
     report = Path(args.return_file).read_text(encoding="utf-8")
+    mode, value = proof_mode(ticket)
+    if mode == "error":
+        print("REJECT")
+        print(f"PROOF MODE: {value}")
+        return 1
     mismatch = _dispatch_mismatch(args.ticket, report)
     if mismatch:
         print("REJECT")
-        print("IDENTITY: differs from the recorded dispatch - " + "; ".join(mismatch))
+        print("IDENTITY: differs from the recorded dispatch or Work range - " + "; ".join(mismatch))
         return 1
     actual = None
     if args.repo:
         try:
-            actual = _actual_files(args.repo, report)
+            actual = _actual_files(args.repo, report, ticket)
         except (ValueError, OSError) as error:
             print("REJECT")
             print(f"GIT: {error}")

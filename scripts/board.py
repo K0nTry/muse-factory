@@ -1035,15 +1035,102 @@ def _require_log_ok(job):
     return f'events log broken: {msg}'
 
 
+def _file_sha(path):
+    """sha256 hex of a file, or '' when it is missing or unreadable."""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return ''
+
+
+def _records_before(ticket_path, toplevel):
+    """Records snapshot for the dispatched event (proof mode `Records: yes`),
+    taken before the lane works: the Gate exit now (it must be red) and each
+    May touch file's sha256 ('' when missing). An unknown Gate exit is None,
+    which accept refuses (fail closed)."""
+    import gate as gate_mod
+    ticket = parse_ticket(ticket_path)
+    root = Path(toplevel or '.')
+    gate_exit = None
+    if ticket['gate'].strip('`"\' '):
+        try:
+            gate_exit = gate_mod.run_gate(ticket['gate'], cwd=str(root), timeout=60)[0]
+        except Exception:
+            gate_exit = None
+    return {'gate_exit': gate_exit,
+            'files': {path: _file_sha(root / path) for path in ticket['may']}}
+
+
+def _records_reasons(job, wp, repo, may, ticket_text, return_text, gate_cmd,
+                     accepted, proof):
+    """Records mode: the lane commits nothing; every May touch file is an
+    untracked job record inside the job folder, changed since dispatch, and the
+    Gate was red at dispatch and exits 0 now. At close-check `accepted` is the
+    accepted event: each record's sha must still match what was accepted.
+    Fills proof and returns the reasons (empty = proven)."""
+    import gate as gate_mod
+    import return_check
+    reasons = []
+    before = (_last_event(job, 'dispatched', wp) or {}).get('records_before')
+    if not isinstance(before, dict):
+        return ['records: no records snapshot recorded at dispatch']
+    gate_before = before.get('gate_exit')
+    proof['base_exit'] = gate_before
+    if gate_before == 0:
+        reasons.append('records: Gate was already green before dispatch (it must be red)')
+    elif not isinstance(gate_before, int):
+        reasons.append('records: no Gate result recorded at dispatch')
+    files_before = before.get('files') or {}
+    job_root = Path(job).resolve()
+    shas = {}
+    for path in may:
+        target = Path(repo) / path
+        if not target.is_file():
+            reasons.append(f'records: {path} is missing')
+        elif not target.resolve().is_relative_to(job_root):
+            reasons.append(f'records: {path} lies outside the job folder')
+        elif _git_run(repo, 'ls-files', '--error-unmatch', '--', path)[0] == 0:
+            reasons.append(f'records: {path} is tracked by git (records stay untracked)')
+        else:
+            sha = _file_sha(target)
+            if sha == files_before.get(path, ''):
+                reasons.append(f'records: {path} unchanged since dispatch')
+            elif accepted is not None and (accepted.get('records') or {}).get(path) != sha:
+                reasons.append(f'records: {path} changed after accept '
+                               '(sha differs from the accepted sha)')
+            else:
+                shas[path] = sha
+    proof['records'] = shas
+    proof['files'] = list(may)
+    gate_now = None
+    if not gate_cmd.strip('`"\' '):
+        reasons.append('ticket has no Gate command')
+    else:
+        try:
+            gate_now = gate_mod.run_gate(gate_cmd, cwd=str(repo), timeout=60)[0]
+        except Exception:
+            gate_now = None
+        if gate_now != 0:
+            reasons.append(f'GATE records: Gate exits {gate_now} now (it must exit 0)')
+    proof['head_exit'] = gate_now
+    verdict, rc_reasons = return_check.check(ticket_text, return_text, list(may), str(repo))
+    if verdict != 'ACCEPT':
+        detail = f': {"; ".join(rc_reasons)}' if rc_reasons else ''
+        reasons.append(f'return_check {verdict}{detail}')
+    return reasons
+
+
 def _proof_reasons(job, wp, repo, branch, base, head, ticket_path, return_path,
-                   ticket_hash=None):
+                   ticket_hash=None, accepted=None):
     """Re-derive the mechanical proof for one package at refs base..head:
     both refs resolve and differ, head carries work commits beyond base
     (git cherry semantics — package branches were cherry-picked, so literal
     ancestry is not the test), every changed file is inside May touch, the
     changed files equal the Return's Files, the Return checks ACCEPT, and the
-    Gate is red on base and green on head. Returns (reasons, proof);
-    empty reasons = proven. Never raises."""
+    Gate is red on base and green on head. A ticket whose header carries a
+    `Work range:` or `Records: yes` line is proven by its own branch below
+    (return_check.proof_mode). Returns (reasons, proof); empty reasons =
+    proven. Never raises."""
     reasons = []
     proof = {'files': [], 'base_exit': None, 'head_exit': None, 'gate': ''}
     ticket_path, return_path = Path(ticket_path), Path(return_path)
@@ -1057,12 +1144,32 @@ def _proof_reasons(job, wp, repo, branch, base, head, ticket_path, return_path,
         current = hashlib.sha256(ticket_path.read_bytes()).hexdigest()
         if current != ticket_hash:
             reasons.append('ticket hash differs from the accepted ticket hash')
+    import return_check
+    mode, value = return_check.proof_mode(ticket_text)
+    if mode == 'error':
+        return (reasons + [f'proof mode: {value}'], proof)
     may = parse_ticket(ticket_path)['may']
     rc, _out, err = _git_run(repo, 'rev-parse', '--git-dir')
     if rc != 0:
         return (reasons + [f'not a git repo (or repo gone): {repo}'], proof)
+    if mode == 'records':
+        gate_cmd = parse_ticket(ticket_path)['gate']
+        proof['gate'] = gate_cmd
+        return (reasons + _records_reasons(job, wp, repo, may, ticket_text,
+                                           return_text, gate_cmd, accepted, proof),
+                proof)
+    tip = None
+    if mode == 'range':
+        if base != value[0]:
+            return (reasons + [f'accepted base {base} differs from the Work '
+                               f'range base {value[0]}'], proof)
+        base, tip = value
+        if base == tip:
+            return (reasons + ['empty Work range: base == tip, no work is proven'],
+                    proof)
     resolved = {}
-    for label, ref in (('base', base), ('head', head)):
+    refs = [('base', base), ('head', head)] + ([('tip', tip)] if tip else [])
+    for label, ref in refs:
         rc2, out2, _e2 = _git_run(repo, 'rev-parse', '--verify', f'{ref}^{{commit}}')
         if rc2 != 0:
             reasons.append(f'{label} ref does not resolve to a commit: {ref!r}')
@@ -1071,20 +1178,33 @@ def _proof_reasons(job, wp, repo, branch, base, head, ticket_path, return_path,
     if reasons:
         return (reasons, proof)
     base_full, head_full = resolved['base'], resolved['head']
-    if base_full == head_full:
+    end, label = head_full, 'head'
+    if tip:
+        end, label = resolved['tip'], 'tip'
+        proof['range_tip'] = end
+        if _git_run(repo, 'merge-base', '--is-ancestor', base_full, end)[0] != 0:
+            reasons.append('Work range base is not an ancestor of the Work range tip')
+        if _git_run(repo, 'merge-base', '--is-ancestor', end, head_full)[0] != 0:
+            reasons.append('Work range tip is not an ancestor of head '
+                           '(the branch does not contain the range)')
+        if reasons:
+            return (reasons, proof)
+    elif base_full == head_full:
         return (reasons + ['degenerate refs: base == head (no change proven)'],
                 proof)
-    rc3, out3, err3 = _git_run(repo, 'cherry', base_full, head_full)
+    rc3, out3, err3 = _git_run(repo, 'cherry', base_full, end)
     if rc3 != 0:
         reasons.append(f'git cherry failed: {err3}')
     elif not any(line.startswith('+') for line in out3.splitlines()):
-        reasons.append('git cherry base head shows no work commits beyond base')
+        reasons.append(f'git cherry base {label} shows no work commits beyond base')
     rc4, out4, err4 = _git_run(repo, 'diff', '--no-renames', '--name-only',
-                               base_full, head_full)
+                               base_full, end)
     if rc4 != 0:
         return (reasons + [f'git diff failed: {err4}'], proof)
     actual = [line for line in out4.splitlines() if line.strip()]
     proof['files'] = actual
+    if tip and not actual:
+        reasons.append('Work range changes no files')
     outside = sorted(f for f in actual if not any(overlaps(f, m) for m in may))
     if outside:
         reasons.append(f'SCOPE: files outside May touch: {", ".join(outside)}')
@@ -1170,8 +1290,24 @@ def _accept_proof(job, wp, row, ticket_path, return_path):
         return ([f'Return missing: {return_path}'], {}, (repo, branch, base, head))
     ident = _identity_fields(return_path.read_text(encoding='utf-8',
                                                   errors='replace'))
+    import return_check
+    ticket_text = (ticket_path.read_text(encoding='utf-8', errors='replace')
+                   if ticket_path.is_file() else '')
+    mode, value = return_check.proof_mode(ticket_text)
     reasons = []
-    for key, want in (('branch', branch), ('base', base), ('head', head)):
+    want_ident = {'branch': branch, 'base': base, 'head': head}
+    if mode == 'error':
+        reasons.append(f'proof mode: {value}')
+    elif mode in ('range', 'records'):
+        if head != base:
+            reasons.append(f'lane committed after dispatch: branch head {head} '
+                           f'is not the dispatched base {base}')
+        if mode == 'range':
+            want_ident['base'] = value[0]
+        else:
+            want_ident['head'] = base
+    for key in ('branch', 'base', 'head'):
+        want = want_ident[key]
         if ident.get(key) != want:
             reasons.append(f'Return Identity {key}={ident.get(key)!r} does not '
                            f'match {key}={want!r} from dispatch+git')
@@ -1188,9 +1324,10 @@ def _accept_proof(job, wp, row, ticket_path, return_path):
             reasons.append(gsd_reason)
     if reasons:
         return (reasons, {}, (repo, branch, base, head))
-    proof_reasons, proof = _proof_reasons(job, wp, repo, branch, base, head,
+    proof_base = value[0] if mode == 'range' else base
+    proof_reasons, proof = _proof_reasons(job, wp, repo, branch, proof_base, head,
                                           ticket_path, return_path)
-    return (proof_reasons, proof, (repo, branch, base, head))
+    return (proof_reasons, proof, (repo, branch, proof_base, head))
 
 
 def cmd_accept(args):
@@ -1236,11 +1373,14 @@ def cmd_accept(args):
                 print(f'- {reason}', file=sys.stderr)
             return 1
         repo, branch, base, head = refs
-        store.append(job, {'type': 'accepted', 'wp': wp, 'repo': repo,
-                           'branch': branch, 'base': base, 'head': head,
-                           'ticket': hashlib.sha256(ticket_path.read_bytes()).hexdigest(),
-                           'files': proof['files'], 'base_exit': proof['base_exit'],
-                           'head_exit': proof['head_exit'], 'ts': now_iso()})
+        accepted = {'type': 'accepted', 'wp': wp, 'repo': repo,
+                    'branch': branch, 'base': base, 'head': head,
+                    'ticket': hashlib.sha256(ticket_path.read_bytes()).hexdigest(),
+                    'files': proof['files'], 'base_exit': proof['base_exit'],
+                    'head_exit': proof['head_exit'], 'ts': now_iso()}
+        accepted.update({key: proof[key] for key in ('range_tip', 'records')
+                         if key in proof})
+        store.append(job, accepted)
         evidence = job / 'evidence'
         evidence.mkdir(parents=True, exist_ok=True)
         (evidence / f'{wp}-gate.txt').write_text(
@@ -2015,7 +2155,7 @@ def _reconcile_locked(args, job, board_path):
                     ev.get('base') or '', ev.get('head') or '',
                     job / 'tickets' / f"{r['wp']}.md",
                     job / 'returns' / f"{r['wp']}.md",
-                    ticket_hash=ev.get('ticket'))
+                    ticket_hash=ev.get('ticket'), accepted=ev)
                 for reason in reasons:
                     flags.append(f"FLAG {r['wp']}: {reason}")
                 if reasons:
@@ -2619,6 +2759,10 @@ def cmd_transition(args):
                 'owner': row['owner'], 'attempt': dc + 1,
                 'model': model,
                 'ts': now_iso()}
+            import return_check
+            if ticket_path.is_file() and return_check.proof_mode(
+                    ticket_path.read_text(encoding='utf-8', errors='replace'))[0] == 'records':
+                ev['records_before'] = _records_before(ticket_path, toplevel)
             store.append(job, ev)
             if dc >= 2 + extra:
                 store.append(job, {'type': 'reissue', 'wp': args.wp,
