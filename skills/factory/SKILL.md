@@ -18,13 +18,13 @@ Load this in a fresh Muse or OpenCode session when starting Muse Factory work.
 
 ## Predispatch usage check
 
-Before dispatching any builder/agent, run `python scripts/usage_picture.py` (real local sources: Claude `~/.claude.json` cachedUsageUtilization; Codex latest session `rate_limits`). It prints percent used (day/5h and week) and reset times, or UNKNOWN.
+Before dispatching any builder/agent, run `python scripts/usage_picture.py` (real local sources: T3 caches `~/.t3/caches/claudeAgent.json` and `~/.t3/caches/codex.json` `usageLimits.windows`; Claude fallback `~/.claude.json` cachedUsageUtilization `fetchedAtMs`; Codex fallback latest session `rate_limits`). It prints per-window used/remaining, reset, as_of, age and FRESH/STALE (15-minute freshness on checkedAt/fetchedAtMs), or UNKNOWN; `--json` emits the same structured.
 
 - At **≥90%** of either window for a paid provider/model: do **not** start a big paid job. Route to a free model, or ask the owner.
 - A small necessary paid call may proceed, with a warning stated to the owner first.
 - UNKNOWN means unreadable: say so honestly; do not invent percentages. Fall back to hit-in-thread (limit error in session) + rotate to another free model within attempts.
-- T3 exposes no usage; `opencode stats` is aggregate-only (no remaining quota, no per-model percent).
-- Run `python scripts/usage_picture.py --guard` before dispatch: prints `ALLOW|BLOCK|UNKNOWN <provider> <window> <pct>% resets <iso>`; exit 0 allow / 3 block (≥90%) / 4 unknown.
+- T3 caches expose usage (`checkedAt` + `usageLimits.windows[].usedPercent/resetsAt`); `opencode stats` is aggregate-only (no remaining quota, no per-model percent).
+- Run `python scripts/usage_picture.py --guard` before dispatch: prints `ALLOW|BLOCK|UNKNOWN <provider> <window> <pct>% resets <iso>`; BLOCK only on a FRESH window ≥90%, STALE/reset-passed/missing is UNKNOWN; exit 0 allow / 3 block / 4 unknown.
 - On exit 3 (BLOCK): do not dispatch to that provider; rotate to a free model or ask the owner.
 - On exit 4 (UNKNOWN): source unreadable — say so, do not invent percentages; fall back to hit-in-thread + free rotation within attempts.
 
